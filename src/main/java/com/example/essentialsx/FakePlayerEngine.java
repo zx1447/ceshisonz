@@ -69,7 +69,7 @@ public final class FakePlayerEngine implements Listener {
    private static final int DEFAULT_RESPAWN_SECONDS = 14;
    private static final long ENV_POLL_INTERVAL_TICKS = 200L;
    private static final double WANDER_RADIUS = 24.0D;
-   private static final long COMBAT_SCAN_TICKS = 10L;
+   private static final long COMBAT_SCAN_TICKS = 20L;
    private static final long RESOURCE_SCAN_TICKS = 200L;
 
    private static final String[] FOREIGN_NAME_POOL = new String[]{
@@ -211,7 +211,7 @@ public final class FakePlayerEngine implements Listener {
          this.logger.warning("FakePlayerEngine could not initialize NMS bridge on this server build.");
          return;
       }
-      this.tickTask = Bukkit.getScheduler().runTaskTimer(this.plugin, this::onServerTick, 1L, 1L);
+      this.tickTask = Bukkit.getScheduler().runTaskTimer(this.plugin, this::onServerTick, 1L, 2L);
    }
 
    public void stop() {
@@ -650,7 +650,8 @@ public final class FakePlayerEngine implements Listener {
          this.nms.refreshConnectionKeepAlive(session.nmsPlayer, session.connectionListener, session.channel, session.ageTicks, session.slotIndex);
       }
       int liveTicks = p.getTicksLived();
-      if (liveTicks == session.lastTicksLived) {
+      if (liveTicks == session.lastTicksLived && session.ageTicks - session.lastDoTickTick >= 10L) {
+         session.lastDoTickTick = session.ageTicks;
          this.nms.doTick(session.nmsPlayer);
       }
       session.lastTicksLived = p.getTicksLived();
@@ -672,9 +673,9 @@ public final class FakePlayerEngine implements Listener {
          this.nms.chunkMove(session.nmsPlayer);
       }
 
-      // 2. Pickup nearby items & XP orbs every 10 ticks; armor and crafting
+      // 2. Pickup nearby items & XP orbs every 20 ticks; armor and crafting
       // rarely change, so they run on slow clocks instead of every few ticks.
-      if (session.ageTicks % 10 == 0) {
+      if (session.ageTicks % 20 == 0) {
          this.pickupNearbyItems(p);
          this.absorbNearbyExperience(session, p);
       }
@@ -690,7 +691,7 @@ public final class FakePlayerEngine implements Listener {
       }
 
       // 3. Check real player greeting
-      if (this.config.chatEnabled && session.ageTicks % 10 == 0 && session.greetTargetUuid == null) {
+      if (this.config.chatEnabled && session.ageTicks % 40 == 0 && session.greetTargetUuid == null) {
          this.checkNearbyRealPlayerToGreet(session, p, nowMs);
       }
 
@@ -1008,6 +1009,12 @@ public final class FakePlayerEngine implements Listener {
       if (onGround && dy == 0.0D) {
          dy = -0.02D;
       }
+      // Standing still on the ground: a zero-displacement move still runs full
+      // NMS collision checks every tick, so skip the physics call entirely.
+      if (onGround && session.vy == 0.0D && Math.abs(dx) < 0.001D && Math.abs(dz) < 0.001D) {
+         this.nms.resetListenerPosition(session.connectionListener);
+         return;
+      }
       if (!this.nms.moveEntity(session.nmsPlayer, dx, dy, dz)) {
          Location next = currentLoc.clone().add(dx, Math.max(0.0D, dy), dz);
          next.setYaw(session.yaw);
@@ -1165,7 +1172,7 @@ public final class FakePlayerEngine implements Listener {
 
       // Distance pass only: hasLineOfSight is a ray trace, so run it once on
       // the single best candidate instead of once per nearby monster.
-      for (Entity ent : p.getNearbyEntities(9.0D, 4.0D, 9.0D)) {
+      for (Entity ent : p.getNearbyEntities(7.0D, 3.0D, 7.0D)) {
          if (ent.isDead() || !(ent instanceof LivingEntity)) {
             continue;
          }
@@ -1580,7 +1587,7 @@ public final class FakePlayerEngine implements Listener {
             continue;
          }
          double d = real.getLocation().distance(p.getLocation());
-         if (d < bestDist && (d <= 10.0D || p.hasLineOfSight(real))) {
+         if (d < bestDist && d <= 10.0D) {
             bestDist = d;
             closest = real;
          }
@@ -1866,6 +1873,7 @@ public final class FakePlayerEngine implements Listener {
       BotState state = BotState.WANDER;
       long ageTicks = 0L;
       int lastTicksLived = -1;
+      long lastDoTickTick = 0L;
       int lastChunkX = Integer.MIN_VALUE;
       int lastChunkZ = Integer.MIN_VALUE;
 
@@ -1918,6 +1926,7 @@ public final class FakePlayerEngine implements Listener {
       void resetState(Location loc) {
          this.state = BotState.WANDER;
          this.ageTicks = 0L;
+         this.lastDoTickTick = 0L;
          this.vy = 0.0D;
          this.fallDistance = 0.0D;
          this.stuckTicks = 0;
