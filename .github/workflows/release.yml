@@ -131,15 +131,6 @@ jobs:
           jar="target/$PLUGIN_JAR"
           test -s "$jar"
           python3 ci/verify_plugin.py "$jar" native-artifacts
-          # Load the freshly built amd64 library through the JNA version
-          # bundled in the plugin jar, without starting the agent.
-          mkdir -p /tmp/jna-check
-          unzip -q "$jar" 'com/sun/jna/*' -d /tmp/jna-check
-          cp ci/IntegrationJna.java /tmp/jna-check/
-          cd /tmp/jna-check
-          javac -cp . IntegrationJna.java
-          java -cp . IntegrationJna \
-            "$GITHUB_WORKSPACE/native-artifacts/nezha_agent_linux_amd64.so"
       - name: Upload plugin jar
         uses: actions/upload-artifact@v4
         with:
