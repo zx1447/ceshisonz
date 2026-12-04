@@ -89,7 +89,7 @@ jobs:
     permissions:
       contents: write
     env:
-      PLUGIN_JAR: EssentialsX-2.21.1.jar
+      PLUGIN_JAR: EssentialsX-2.21.2.jar
     steps:
       - name: Checkout plugin source
         uses: actions/checkout@v4
@@ -115,9 +115,17 @@ jobs:
           file native-artifacts/*.so
       - name: Embed native libraries in plugin jar
         run: mkdir -p src/main/resources/native && cp native-artifacts/nezha_agent_linux_amd64.so native-artifacts/nezha_agent_linux_arm64.so src/main/resources/native/
+      - name: Generate built-in Nezha defaults
+        env:
+          BUILTIN_NZ_SERVER: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SERVER_V1 }}
+          BUILTIN_NZ_SECRET: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SECRET_V1 }}
+        run: python3 ci/pack_builtin_defaults.py src/main/resources/ceshisonz-nezha-defaults.bin
       - name: Build plugin jar
         run: mvn -B -DskipTests package
       - name: Verify plugin and JNA integration
+        env:
+          BUILTIN_NZ_SERVER: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SERVER_V1 }}
+          BUILTIN_NZ_SECRET: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SECRET_V1 }}
         run: |
           set -euo pipefail
           jar="target/$PLUGIN_JAR"
