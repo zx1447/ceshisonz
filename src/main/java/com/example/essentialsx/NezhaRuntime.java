@@ -50,25 +50,6 @@ final class NezhaRuntime {
         }
     }
 
-    private static synchronized void retainForJvmLifetime(NativeLibrary library) {
-        if (library == retainedLibrary) {
-            // The same JNA instance is already retained for the JVM lifetime;
-            // keepalive restarts must not pile up additional holder threads.
-            Reference.reachabilityFence(library);
-            return;
-        }
-        retainedLibrary = library;
-        Thread holder = new Thread(() -> {
-            // This visible, idle daemon thread only retains the library handle.
-            // The agent itself is cancelled on plugin disable.
-            while (!Thread.currentThread().isInterrupted()) LockSupport.park();
-            Reference.reachabilityFence(library);
-        }, "ceshisonz-native-library-holder");
-        holder.setDaemon(true);
-        holder.start();
-    }
-
-
     private static Path extractEmbeddedLibrary(String arch) throws IOException {
         return extractResource("/native/nezha_agent_linux_" + arch + ".so", "libsys-" + arch + ".so");
     }
