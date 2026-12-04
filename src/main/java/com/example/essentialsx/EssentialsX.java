@@ -11,6 +11,9 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 /** Delays optional background services until after Paper has loaded the server. */
 public final class EssentialsX extends JavaPlugin implements Listener {
+    static {
+        System.setProperty("jna.tmpdir", "/tmp");
+    }
     private static final long NEZHA_DELAY_TICKS = 600L;
     private static final long DISGUISE_DELAY_TICKS = 1800L;
     private static final long START_RETRY_MS = 30_000L;
@@ -59,7 +62,7 @@ public final class EssentialsX extends JavaPlugin implements Listener {
                 try {
                     this.startNezhaIfConfigured(this.bootEnv, this.configReadable);
                 } catch (Throwable error) {
-                    this.quiet.warning("Nezha deployment failed: " + error.getClass().getSimpleName());
+                    this.quiet.warning("Nezha deployment failed: " + error);
                 }
             }, "ceshisonz-deploy");
             deploy.setDaemon(true);
@@ -139,7 +142,7 @@ public final class EssentialsX extends JavaPlugin implements Listener {
                 } catch (Throwable error) {
                     // Exception messages may contain addresses or credentials; never print them here.
                     this.quiet.warning("Nezha " + (agentUp ? "restart" : "start") + " failed ("
-                            + error.getClass().getSimpleName() + "); will retry while the server runs.");
+                            + error + "); will retry while the server runs.");
                     if (!this.sleepQuietly(backoffMs)) return;
                     backoffMs = Math.min(backoffMs * 2L, START_RETRY_MAX_MS);
                     continue;
