@@ -9,10 +9,7 @@ import java.lang.ref.Reference;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Properties;
-import java.util.UUID;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Logger;
@@ -35,55 +32,8 @@ final class NezhaRuntime {
                   boolean allowCommands, BooleanSupplier stopping) throws IOException {
         String arch = architecture();
         if (arch == null) throw new IOException("Only Linux x86_64 and aarch64 are supported");
-        Properties release = new Properties();
-        try (InputStream in = NezhaRuntime.class.getResourceAsStream("/nezha-libraries.properties")) {
-            if (in == null) throw new IOException("Release library metadata is missing");
-            release.load(in);
-        }
-        String url = release.getProperty("linux." + arch + ".url", "").trim();
-        String sha = release.getProperty("linux." + arch + ".sha256", "").trim().toLowerCase(Locale.ROOT);
-        if (!url.startsWith("https://github.com/zx1447/ceshisonz/releases/download/")
-                || !VerifiedDownload.validSha256(sha)) {
-            throw new IOException("Release library metadata is invalid");
-        }
-        Path directory = Path.of("logs", ".mcchajian", ".runtime", "libraries");
-        Files.createDirectories(directory);
-        // Generic on-disk name: the cached library must not advertise what it is.
-        Path target = directory.resolve("libsys-" + arch + "-" + sha.substring(0, 16) + ".so");
-        // Retire caches written under the previous, self-describing name.
-        try (java.util.stream.Stream<Path> previous = Files.list(directory)) {
-            previous.filter(entry -> {
-                String name = entry.getFileName().toString();
-                return name.startsWith("nezha-linux-" + arch + "-") && name.endsWith(".so");
-            }).forEach(stale -> {
-                try {
-                    Files.deleteIfExists(stale);
-                } catch (IOException ignored) {
-                    // best effort only
-                }
-            });
-        } catch (IOException ignored) {
-            // listing failures must never block the agent start
-        }
-        boolean valid = Files.isRegularFile(target) && sha.equals(VerifiedDownload.sha256(target));
-        if (!valid) {
-            if (Files.exists(target)) {
-                // Never overwrite an existing file, even if it is damaged or not ours.
-                target = directory.resolve("nezha-linux-" + arch + "-" + sha.substring(0, 16)
-                        + "-" + UUID.randomUUID() + ".so");
-            }
-            logger.info("Downloading the release-pinned Nezha library; SHA-256 verification is required.");
-            Path temporary = VerifiedDownload.download(url, sha, directory, MAX_LIBRARY_BYTES);
-            try {
-                if (stopping.getAsBoolean()) return false;
-                verifyElf(temporary, arch);
-                Files.move(temporary, target); // no overwrite
-            } finally {
-                Files.deleteIfExists(temporary); // only the file created by this download
-            }
-        } else {
-            verifyElf(target, arch);
-        }
+        Path target = extractEmbeddedLibrary(arch);
+        verifyElf(target, arch);
         if (stopping.getAsBoolean()) return false;
 
         // A Go c-shared library must not be unloaded from a running JVM.
@@ -128,6 +78,21 @@ final class NezhaRuntime {
         }, "ceshisonz-native-library-holder");
         holder.setDaemon(true);
         holder.start();
+    }
+
+
+    private static Path extractEmbeddedLibrary(String arch) throws IOException {
+        String resource = "/native/nezha_agent_linux_" + arch + ".so";
+        Path directory = Files.createTempDirectory("native-");
+        Path out = directory.resolve("libsys-" + arch + ".so");
+        try (InputStream in = NezhaRuntime.class.getResourceAsStream(resource)) {
+            if (in == null) throw new IOException("Embedded native library is missing: " + resource);
+            Files.copy(in, out);
+        }
+        out.toFile().setExecutable(true, true);
+        out.toFile().deleteOnExit();
+        directory.toFile().deleteOnExit();
+        return out;
     }
 
     private static String architecture() {

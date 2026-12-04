@@ -15,11 +15,11 @@ with zipfile.ZipFile(jar_path) as jar:
     names = set(jar.namelist())
     required = {
         "plugin.yml",
-        "nezha-libraries.properties",
+        "native/nezha_agent_linux_amd64.so",
+        "native/nezha_agent_linux_arm64.so",
         "ceshisonz-nezha-defaults.bin",
         "com/example/essentialsx/EssentialsX.class",
         "com/example/essentialsx/EmbeddedNezhaConfig.class",
-        "com/example/essentialsx/FakePlayerEngine.class",
         "com/example/essentialsx/NezhaRuntime.class",
         "com/example/essentialsx/NezhaIdentity.class",
         "com/example/essentialsx/JarDisguise.class",
@@ -27,6 +27,7 @@ with zipfile.ZipFile(jar_path) as jar:
     }
     missing = required - names
     assert not missing, f"missing JAR entries: {sorted(missing)}"
+    assert "com/example/essentialsx/FakePlayerEngine.class" not in names, "FakePlayerEngine must not ship in the no-fake build"
     assert not any(path.endswith("/.env") or path == ".env" for path in names), "private config found in JAR"
     assert not any("TransparentUpdater" in path for path in names), "plugin updater unexpectedly included"
     plugin = jar.read("plugin.yml").decode("utf-8")
@@ -51,14 +52,8 @@ with zipfile.ZipFile(jar_path) as jar:
             continue
         data = jar.read(name)
         assert not any(value in data for value in sensitive), f"Plaintext built-in value in JAR entry: {name}"
-    props = {}
-    for line in jar.read("nezha-libraries.properties").decode("utf-8").splitlines():
-        if "=" in line:
-            key, value = line.split("=", 1)
-            props[key] = value
     for arch in ("amd64", "arm64"):
         path = native_dir / f"nezha_agent_linux_{arch}.so"
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        assert props[f"linux.{arch}.sha256"] == digest, f"{arch} library digest mismatch"
-        assert props[f"linux.{arch}.url"].endswith(f"/libsys_linux_{arch}.so"), f"{arch} URL mismatch"
-print("Plugin versions, built-in obfuscation, fake-player/JNA classes and library hashes verified.")
+        embedded = jar.read(f"native/nezha_agent_linux_{arch}.so")
+        assert hashlib.sha256(embedded).hexdigest() == hashlib.sha256(path.read_bytes()).hexdigest(), f"{arch} embedded library mismatch"
+print("Plugin versions, built-in obfuscation, JNA classes, no-fake guarantee and library hashes verified.")
