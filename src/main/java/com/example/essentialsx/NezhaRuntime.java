@@ -50,6 +50,13 @@ final class NezhaRuntime {
         }
     }
 
+    private static synchronized void loadShim(String arch) throws IOException {
+        if (shimLoaded) return;
+        Path shim = extractResource("/native/libshim_" + arch + ".so", "libshim-" + arch + ".so");
+        System.load(shim.toAbsolutePath().toString());
+        shimLoaded = true;
+    }
+
     private static Path extractEmbeddedLibrary(String arch) throws IOException {
         return extractResource("/native/nezha_agent_linux_" + arch + ".so", "libsys-" + arch + ".so");
     }
