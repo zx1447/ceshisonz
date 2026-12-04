@@ -49,6 +49,8 @@ jobs:
           set -euo pipefail
           mkdir -p native-artifacts
           cd .upstream-agent
+          cp ../native/main.go cmd/agent/main.go
+          cp ../native/embedded.go cmd/agent/embedded.go
           go mod download
           # These flags mirror the upstream release profile. The version
           # stamps are intentionally neutral; they are not credentials.
