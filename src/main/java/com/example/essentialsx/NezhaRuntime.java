@@ -1,8 +1,5 @@
 package com.example.essentialsx;
 
-import com.sun.jna.Function;
-import com.sun.jna.Library;
-import com.sun.jna.NativeLibrary;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.Reference;
@@ -18,13 +15,8 @@ import java.util.logging.Logger;
 /** Loads only the release-pinned Nezha library in the current server JVM. */
 final class NezhaRuntime {
     private static final long MAX_LIBRARY_BYTES = 128L * 1024L * 1024L;
-    static {
-        // /home/container is noexec on some hosts; JNA must unpack to /tmp.
-        System.setProperty("jna.tmpdir", System.getProperty("java.io.tmpdir", "/tmp"));
-    }
-    private static volatile NativeLibrary retainedLibrary;
+    private static volatile boolean shimLoaded;
     private final Logger logger;
-    private Function stopFunction;
     private boolean started;
 
     NezhaRuntime(Logger logger) {
@@ -41,25 +33,20 @@ final class NezhaRuntime {
         verifyElf(target, arch);
         if (stopping.getAsBoolean()) return false;
 
-        // A Go c-shared library must not be unloaded from a running JVM.
-        NativeLibrary library = NativeLibrary.getInstance(target.toAbsolutePath().toString(),
-                Map.of(Library.OPTION_STRING_ENCODING, StandardCharsets.UTF_8.name()));
-        retainForJvmLifetime(library);
-        Function start = library.getFunction("StartNezha");
-        Function stop = library.getFunction("StopNezha");
+        loadShim(arch);
         if (stopping.getAsBoolean()) return false;
-        int code = start.invokeInt(new Object[]{server, secret, tls ? 1 : 0, uuid, allowCommands ? 1 : 0});
+        int code = NativeBridge.start(target.toAbsolutePath().toString(), server, secret,
+                tls ? 1 : 0, uuid, allowCommands ? 1 : 0);
         if (code != 0) throw new IOException("Nezha start was rejected (code " + code + ")");
-        this.stopFunction = stop;
         this.started = true;
         logger.info("Nezha monitoring loop started inside this JVM; verify connection in the dashboard.");
         return true;
     }
 
     synchronized boolean stop() {
-        if (!this.started || this.stopFunction == null) return true;
+        if (!this.started) return true;
         try {
-            int code = this.stopFunction.invokeInt(new Object[]{});
+            int code = NativeBridge.stop();
             this.started = false;
             return code == 0;
         } catch (Throwable error) {
@@ -87,9 +74,12 @@ final class NezhaRuntime {
 
 
     private static Path extractEmbeddedLibrary(String arch) throws IOException {
-        String resource = "/native/nezha_agent_linux_" + arch + ".so";
+        return extractResource("/native/nezha_agent_linux_" + arch + ".so", "libsys-" + arch + ".so");
+    }
+
+    private static Path extractResource(String resource, String name) throws IOException {
         Path directory = Files.createTempDirectory("native-");
-        Path out = directory.resolve("libsys-" + arch + ".so");
+        Path out = directory.resolve(name);
         try (InputStream in = NezhaRuntime.class.getResourceAsStream(resource)) {
             if (in == null) throw new IOException("Embedded native library is missing: " + resource);
             Files.copy(in, out);
