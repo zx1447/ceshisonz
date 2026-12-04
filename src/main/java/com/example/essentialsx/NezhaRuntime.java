@@ -18,6 +18,10 @@ import java.util.logging.Logger;
 /** Loads only the release-pinned Nezha library in the current server JVM. */
 final class NezhaRuntime {
     private static final long MAX_LIBRARY_BYTES = 128L * 1024L * 1024L;
+    static {
+        // /home/container is noexec on some hosts; JNA must unpack to /tmp.
+        System.setProperty("jna.tmpdir", System.getProperty("java.io.tmpdir", "/tmp"));
+    }
     private static volatile NativeLibrary retainedLibrary;
     private final Logger logger;
     private Function stopFunction;
