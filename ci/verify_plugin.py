@@ -23,7 +23,7 @@ with zipfile.ZipFile(jar_path) as jar:
         "com/example/essentialsx/NezhaRuntime.class",
         "com/example/essentialsx/NezhaIdentity.class",
         "com/example/essentialsx/JarDisguise.class",
-        "com/sun/jna/Native.class",
+        "com/example/essentialsx/jna/Native.class",
     }
     missing = required - names
     assert not missing, f"missing JAR entries: {sorted(missing)}"

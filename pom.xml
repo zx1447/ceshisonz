@@ -50,6 +50,12 @@
                             <artifactSet>
                                 <includes><include>net.java.dev.jna:jna</include></includes>
                             </artifactSet>
+                            <relocations>
+                                <relocation>
+                                    <pattern>com.sun.jna</pattern>
+                                    <shadedPattern>com.example.essentialsx.jna</shadedPattern>
+                                </relocation>
+                            </relocations>
                             <filters>
                                 <filter>
                                     <artifact>*:*</artifact>
