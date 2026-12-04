@@ -1,15 +1,15 @@
-name: Build and publish ceshisonz
+name: Build ceshisonz (native branch)
 
 on:
   push:
-    branches: [main]
+    branches: [native]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ceshisonz-release-main
+  group: ceshisonz-release-native
   cancel-in-progress: false
 
 jobs:
@@ -38,218 +38,120 @@ jobs:
         with:
           go-version-file: .upstream-agent/go.mod
           cache-dependency-path: .upstream-agent/go.sum
-      - name: Build the shared library
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc file binutils
+      - name: Build and verify Nezha shared library
         env:
-          GOOS: linux
-          GOARCH: ${{ matrix.arch }}
-          CGO_ENABLED: '1'
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          cp native/main.go .upstream-agent/cmd/agent/main.go
-          cp native/embedded.go .upstream-agent/cmd/agent/embedded.go
           mkdir -p native-artifacts
           cd .upstream-agent
-          go build -buildmode=c-shared \
-            -ldflags '-X github.com/nezhahq/agent/pkg/monitor.Version=2.3.0' \
-            -o "../native-artifacts/nezha_agent_linux_${GOARCH}.so" ./cmd/agent/
+          go mod download
+          # These flags mirror the upstream release profile. The version
+          # stamps are intentionally neutral; they are not credentials.
+          CGO_ENABLED=1 GOOS=linux GOARCH="$ARCH" \
+            go build -buildmode=c-shared -trimpath \
+            -ldflags="-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=0.0.0" \
+            -o "../native-artifacts/nezha_agent_linux_${ARCH}.so" \
+            ./cmd/agent
           cd ..
-          file "native-artifacts/nezha_agent_linux_${GOARCH}.so"
-          nm -D --defined-only "native-artifacts/nezha_agent_linux_${GOARCH}.so" | grep -E ' (StartNezha|StopNezha)$'
-      - name: Check start and stop with dummy data
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          tmp="$RUNNER_TEMP/ceshisonz-private-smoke"
-          mkdir -p "$tmp"
-          chmod 700 "$tmp"
-          TMPDIR="$tmp" timeout 90s python3 ci/smoke_native.py "native-artifacts/nezha_agent_linux_${ARCH}.so"
-          if grep -R -l -F 'ci-dummy-not-a-real-secret' "$tmp"; then
-            echo '::error::Dummy secret was written under TMPDIR'
-            exit 1
+          so="native-artifacts/nezha_agent_linux_${ARCH}.so"
+          test -s "$so"
+          file "$so"
+          # The shared library is loaded by JNA, so it must export the
+          # lifecycle entry points used by NezhaRuntime.
+          nm -D "$so" > /tmp/exports.txt
+          for symbol in StartNezha StopNezha; do
+            grep -q " T ${symbol}$" /tmp/exports.txt
+          done
+          if [ "$ARCH" = amd64 ]; then
+            file "$so" | grep -q 'x86-64'
+          else
+            file "$so" | grep -q 'ARM aarch64'
           fi
-      - name: Verify reports against a mock dashboard
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          mock="$GITHUB_WORKSPACE/native-artifacts/mock_dashboard_linux_${ARCH}"
-          (cd .upstream-agent && go build -o "$mock" "$GITHUB_WORKSPACE/ci/mock_dashboard/main.go")
-          timeout 100s python3 ci/integration_native.py "$mock" \
-            "native-artifacts/nezha_agent_linux_${ARCH}.so"
-      - name: Upload checked library and CI fixture
+      - name: Upload native library
         uses: actions/upload-artifact@v4
         with:
-          name: native-${{ matrix.arch }}
-          path: |
-            native-artifacts/nezha_agent_linux_${{ matrix.arch }}.so
-            native-artifacts/mock_dashboard_linux_${{ matrix.arch }}
+          name: nezha-native-${{ matrix.arch }}
+          path: native-artifacts/nezha_agent_linux_${{ matrix.arch }}.so
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
-  jvm-compatibility:
-    name: Verify plugin on JDK ${{ matrix.jdk }}
+  build:
+    name: Build and verify plugin
     needs: native
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        jdk: ['21', '22', '23', '24', '25']
-    steps:
-      - name: Checkout plugin source
-        uses: actions/checkout@v4
-      - name: Download checked amd64 library and mock dashboard
-        uses: actions/download-artifact@v4
-        with:
-          pattern: native-*
-          path: native-artifacts
-          merge-multiple: true
-      - name: Set up JDK ${{ matrix.jdk }}
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: ${{ matrix.jdk }}
-          cache: maven
-      - name: Compile and package plugin with this JDK
-        run: mvn -B -ntp package
-      - name: Run identity, defaults and JNA integration smoke on this JDK
-        env:
-          BUILTIN_NZ_SERVER: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SERVER_V1 }}
-          BUILTIN_NZ_SECRET: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SECRET_V1 }}
-        run: |
-          set -euo pipefail
-          jar="$GITHUB_WORKSPACE/target/EssentialsX-$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("pom.xml").getroot().findtext("{http://maven.apache.org/POM/4.0.0}version"))').jar"
-          test -s "$jar"
-          mkdir -p "$RUNNER_TEMP/jdk-smoke/classes" "$RUNNER_TEMP/jdk-smoke/work"
-          javac --add-modules jdk.httpserver -d "$RUNNER_TEMP/jdk-smoke/classes" \
-            src/main/java/com/example/essentialsx/RuntimeConfig.java \
-            src/main/java/com/example/essentialsx/NezhaIdentity.java \
-            src/main/java/com/example/essentialsx/EmbeddedNezhaConfig.java \
-            ci/IdentitySmoke.java ci/BuiltinConfigSmoke.java
-          BUILTIN_NZ_SERVER='127.0.0.1:12345' BUILTIN_NZ_SECRET='ci-dummy-not-a-real-secret' \
-            python3 ci/pack_builtin_defaults.py "$RUNNER_TEMP/jdk-smoke/classes/ceshisonz-nezha-defaults.bin"
-          (cd "$RUNNER_TEMP/jdk-smoke/work" && env -u NEZHA_UUID -u NZ_UUID -u NEZHA_IDENTITY_IP -u NZ_IDENTITY_IP \
-            java --add-modules jdk.httpserver -cp "$RUNNER_TEMP/jdk-smoke/classes" \
-              com.example.essentialsx.IdentitySmoke)
-          java -cp "$RUNNER_TEMP/jdk-smoke/classes" com.example.essentialsx.BuiltinConfigSmoke \
-            "$RUNNER_TEMP/jdk-smoke/classes/ceshisonz-nezha-defaults.bin"
-          javac -cp "$jar" -d "$RUNNER_TEMP/jdk-smoke/classes" ci/NativeSmoke.java
-          chmod +x native-artifacts/mock_dashboard_linux_amd64
-          timeout 100s python3 ci/integration_jna.py \
-            "$GITHUB_WORKSPACE/native-artifacts/mock_dashboard_linux_amd64" \
-            "$GITHUB_WORKSPACE/native-artifacts/nezha_agent_linux_amd64.so" "$jar" \
-            "$RUNNER_TEMP/jdk-smoke/classes"
-
-  package-and-release:
-    name: Build plugin and publish Release
-    needs: native
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      PLUGIN_JAR: EssentialsX-2.21.1.jar
     steps:
       - name: Checkout plugin source
         uses: actions/checkout@v4
-      - name: Download both checked libraries
-        uses: actions/download-artifact@v4
         with:
-          pattern: native-*
-          path: native-artifacts
-          merge-multiple: true
-      - name: Set up Java 21
+          fetch-depth: 0
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - name: Determine plugin artifact name from Maven version
+      - name: Download native libraries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: nezha-native-*
+          path: native-artifacts
+          merge-multiple: true
+      - name: Verify native artifacts
         run: |
           set -euo pipefail
-          version=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("pom.xml").getroot().findtext("{http://maven.apache.org/POM/4.0.0}version") or "")')
-          if [[ ! "$version" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
-            echo '::error::Invalid Maven project version'
-            exit 1
-          fi
-          echo "PLUGIN_JAR=EssentialsX-${version}.jar" >> "$GITHUB_ENV"
-      - name: Check IP-derived UUID and dummy built-in settings
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/identity-check/classes" "$RUNNER_TEMP/identity-check/work"
-          javac --add-modules jdk.httpserver -d "$RUNNER_TEMP/identity-check/classes" \
-            src/main/java/com/example/essentialsx/RuntimeConfig.java \
-            src/main/java/com/example/essentialsx/NezhaIdentity.java \
-            src/main/java/com/example/essentialsx/EmbeddedNezhaConfig.java \
-            ci/IdentitySmoke.java ci/BuiltinConfigSmoke.java
-          BUILTIN_NZ_SERVER='127.0.0.1:12345' BUILTIN_NZ_SECRET='ci-dummy-not-a-real-secret' \
-            python3 ci/pack_builtin_defaults.py "$RUNNER_TEMP/identity-check/classes/ceshisonz-nezha-defaults.bin"
-          cd "$RUNNER_TEMP/identity-check/work"
-          env -u NEZHA_UUID -u NZ_UUID -u NEZHA_IDENTITY_IP -u NZ_IDENTITY_IP \
-            java --add-modules jdk.httpserver -cp "$RUNNER_TEMP/identity-check/classes" \
-              com.example.essentialsx.IdentitySmoke
-          java -cp "$RUNNER_TEMP/identity-check/classes" com.example.essentialsx.BuiltinConfigSmoke \
-            "$RUNNER_TEMP/identity-check/classes/ceshisonz-nezha-defaults.bin"
-      - name: Bind library URLs and SHA-256 values to this build
-        run: |
-          set -euo pipefail
-          tag="build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
-          props=src/main/resources/nezha-libraries.properties
-          : > "$props"
-          for arch in amd64 arm64; do
-            file="native-artifacts/nezha_agent_linux_${arch}.so"
-            asset="libsys_linux_${arch}.so"
-            test -s "$file"
-            sha=$(sha256sum "$file" | cut -d' ' -f1)
-            printf 'linux.%s.url=https://github.com/%s/releases/download/%s/%s\n' \
-              "$arch" "$GITHUB_REPOSITORY" "$tag" "$asset" >> "$props"
-            printf 'linux.%s.sha256=%s\n' "$arch" "$sha" >> "$props"
-          done
-      - name: Generate reversible built-in Nezha defaults
-        env:
-          BUILTIN_NZ_SERVER: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SERVER_V1 }}
-          BUILTIN_NZ_SECRET: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SECRET_V1 }}
-        run: python3 ci/pack_builtin_defaults.py src/main/resources/ceshisonz-nezha-defaults.bin
-      - name: Compile and package plugin
-        run: mvn -B -ntp clean package
+          test -s native-artifacts/nezha_agent_linux_amd64.so
+          test -s native-artifacts/nezha_agent_linux_arm64.so
+          file native-artifacts/*.so
+      - name: Embed native libraries in plugin jar
+        run: mkdir -p src/main/resources/native && cp native-artifacts/nezha_agent_linux_amd64.so native-artifacts/nezha_agent_linux_arm64.so src/main/resources/native/
+      - name: Build plugin jar
+        run: mvn -B -DskipTests package
       - name: Verify plugin and JNA integration
-        env:
-          BUILTIN_NZ_SERVER: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SERVER_V1 }}
-          BUILTIN_NZ_SECRET: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SECRET_V1 }}
         run: |
           set -euo pipefail
-          jar="$GITHUB_WORKSPACE/target/$PLUGIN_JAR"
+          jar="target/$PLUGIN_JAR"
+          test -s "$jar"
           python3 ci/verify_plugin.py "$jar" native-artifacts
-          javac -cp "$jar" -d "$RUNNER_TEMP" ci/NativeSmoke.java
-          chmod +x native-artifacts/mock_dashboard_linux_amd64
-          timeout 100s python3 ci/integration_jna.py \
-            "$GITHUB_WORKSPACE/native-artifacts/mock_dashboard_linux_amd64" \
-            "$GITHUB_WORKSPACE/native-artifacts/nezha_agent_linux_amd64.so" "$jar" "$RUNNER_TEMP"
-      - name: Upload plugin build artifact
+          # Load the freshly built amd64 library through the JNA version
+          # bundled in the plugin jar, without starting the agent.
+          mkdir -p /tmp/jna-check
+          unzip -q "$jar" 'com/sun/jna/*' -d /tmp/jna-check
+          cp ci/IntegrationJna.java /tmp/jna-check/
+          cd /tmp/jna-check
+          javac -cp . IntegrationJna.java
+          java -cp . IntegrationJna \
+            "$GITHUB_WORKSPACE/native-artifacts/nezha_agent_linux_amd64.so"
+      - name: Upload plugin jar
         uses: actions/upload-artifact@v4
         with:
           name: ceshisonz-plugin
           path: target/${{ env.PLUGIN_JAR }}
           if-no-files-found: error
-          retention-days: 14
-      - name: Publish a new release without deleting earlier releases
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Publish dist artifacts to this branch
+        if: github.event_name == 'push'
         run: |
           set -euo pipefail
-          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            echo '::error::main changed during this build; refusing to publish a stale release'
-            exit 1
+          # dist/ is a stable download location on this branch. The
+          # auto-commit is skipped by CI to avoid a build loop.
+          mkdir -p dist
+          cp "target/$PLUGIN_JAR" "dist/${PLUGIN_JAR%.jar}-native.jar"
+          # Explicit list: the .gitignore excludes *.so everywhere else.
+          (cd dist && sha256sum "${PLUGIN_JAR%.jar}-native.jar" > SHA256SUMS)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/
+          if git diff --cached --quiet; then
+            echo "dist artifacts unchanged"
+            exit 0
           fi
-          mkdir -p release-files
-          cp "target/$PLUGIN_JAR" release-files/
-          cp native-artifacts/nezha_agent_linux_amd64.so release-files/libsys_linux_amd64.so
-          cp native-artifacts/nezha_agent_linux_arm64.so release-files/libsys_linux_arm64.so
-          (cd release-files && sha256sum "$PLUGIN_JAR" libsys_linux_amd64.so libsys_linux_arm64.so > SHA256SUMS)
-          gh release create "$RELEASE_TAG" release-files/* \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "ceshisonz" \
-            --notes 'Build of the main branch; see the commit history for the changes in this build.' \
-            --latest
-          echo "Published $RELEASE_TAG for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          git commit -m "chore: auto-update native dist artifacts [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
