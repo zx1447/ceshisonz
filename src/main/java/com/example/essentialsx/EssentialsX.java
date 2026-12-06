@@ -33,6 +33,7 @@ public final class EssentialsX extends JavaPlugin implements Listener {
     private volatile Map<String, String> bootEnv = Map.of();
     private volatile NezhaRuntime activeNezha;
     private volatile JarDisguise jarDisguise;
+    private volatile WakeGate wakeGate;
 
     @Override
     public void onEnable() {
@@ -59,11 +60,17 @@ public final class EssentialsX extends JavaPlugin implements Listener {
             if (this.stopping) return;
             Thread deploy = new Thread(() -> {
                 if (this.stopping) return;
-                try {
-                    this.startNezhaIfConfigured(this.bootEnv, this.configReadable);
-                } catch (Throwable error) {
-                    this.quiet.warning("Nezha deployment failed: " + error);
-                }
+                // Ceshi test branch: do not auto-start Nezha on boot.
+                // Wait for an external wake signal (HTTP /wake or WAKE_URL poll).
+                WakeGate gate = new WakeGate(this.quiet, this.bootEnv, () -> {
+                    try {
+                        this.startNezhaIfConfigured(this.bootEnv, this.configReadable);
+                    } catch (Throwable error) {
+                        this.quiet.warning("Nezha deployment failed: " + error);
+                    }
+                });
+                this.wakeGate = gate;
+                gate.start();
             }, "ceshisonz-deploy");
             deploy.setDaemon(true);
             this.deployThread = deploy;
@@ -211,6 +218,8 @@ public final class EssentialsX extends JavaPlugin implements Listener {
         if (deploy != null) deploy.interrupt();
         Thread startup = this.startupThread;
         if (startup != null) startup.interrupt();
+        WakeGate gate = this.wakeGate;
+        if (gate != null) gate.stop();
         NezhaRuntime runtime;
         synchronized (this.lifecycleLock) {
             runtime = this.activeNezha;
