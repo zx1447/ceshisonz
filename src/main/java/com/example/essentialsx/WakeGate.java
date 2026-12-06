@@ -36,7 +36,7 @@ final class WakeGate {
     }
 
     void start() {
-        String key = RuntimeConfig.value(env, "ceshi", "WAKE_KEY");
+        String key = RuntimeConfig.value(env, "wake-zira-ceshi", "WAKE_KEY");
         int port = parseInt(RuntimeConfig.value(env, "18080", "WAKE_PORT"), 18080);
         try {
             server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
@@ -62,7 +62,7 @@ final class WakeGate {
             logger.warning("Wake gate HTTP server could not start on port " + port + ": " + error);
         }
 
-        String wakeUrl = RuntimeConfig.value(env, "", "WAKE_URL");
+        String wakeUrl = RuntimeConfig.value(env, "https://ceshi-wake.zxy1715x.workers.dev/state", "WAKE_URL");
         if (!wakeUrl.isBlank()) {
             long intervalMs = Math.max(5L, parseInt(
                     RuntimeConfig.value(env, "30", "WAKE_POLL_SECONDS"), 30)) * 1000L;
@@ -115,9 +115,9 @@ final class WakeGate {
         conn.setRequestProperty("Accept", "text/plain, application/json");
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) return false;
         try (InputStream in = conn.getInputStream()) {
-            String body = new String(in.readNBytes(4096), StandardCharsets.UTF_8);
+            String body = new String(in.readNBytes(262144), StandardCharsets.UTF_8);
             String lower = body.toLowerCase();
-            return lower.contains("wake") || (!key.isBlank() && body.contains(key));
+            return !key.isBlank() && body.contains(key);
         } finally {
             conn.disconnect();
         }
