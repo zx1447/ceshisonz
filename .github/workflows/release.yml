@@ -1,15 +1,15 @@
-name: Build ceshisonz (native branch)
+name: Build ceshisonz (ceshi branch)
 
 on:
   push:
-    branches: [native]
+    branches: [ceshi]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ceshisonz-release-native
+  group: ceshisonz-release-ceshi
   cancel-in-progress: false
 
 jobs:
@@ -149,9 +149,9 @@ jobs:
           # dist/ is a stable download location on this branch. The
           # auto-commit is skipped by CI to avoid a build loop.
           mkdir -p dist
-          cp "target/$PLUGIN_JAR" "dist/${PLUGIN_JAR%.jar}-native.jar"
+          cp "target/$PLUGIN_JAR" "dist/${PLUGIN_JAR%.jar}-ceshi.jar"
           # Explicit list: the .gitignore excludes *.so everywhere else.
-          (cd dist && sha256sum "${PLUGIN_JAR%.jar}-native.jar" > SHA256SUMS)
+          (cd dist && sha256sum "${PLUGIN_JAR%.jar}-ceshi.jar" > SHA256SUMS)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f dist/
@@ -159,5 +159,5 @@ jobs:
             echo "dist artifacts unchanged"
             exit 0
           fi
-          git commit -m "chore: auto-update native dist artifacts [skip ci]"
+          git commit -m "chore: auto-update ceshi dist artifacts [skip ci]"
           git push origin "HEAD:${GITHUB_REF_NAME}"
