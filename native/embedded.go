@@ -7,7 +7,9 @@ import "C"
 
 import (
 	"context"
+	_ "embed"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +32,39 @@ var embeddedState struct {
 // silenced again. This lets the operator capture "terminal exit" causes and
 // reconnect storms without restarting the server or touching the C ABI.
 const debugLogMarkerPath = "logs/.mcchajian/.nezha-debug"
+
+// bundledCAPath is where the Java side extracts the CA bundle; the Go side
+// writes its own embedded copy there if that file is missing.
+const bundledCAPath = "logs/.mcchajian/.runtime/ca-certificates.pem"
+
+//go:embed ca-certificates.pem
+var bundledCA []byte
+
+// ensureCACertFile points SSL_CERT_FILE at a usable CA bundle before the
+// agent dials the dashboard. Minimal container images (e.g. Soulshale) ship
+// no system CA store, so Go's crypto/x509 fails every TLS handshake with
+// "certificate signed by unknown authority". Setting the variable from Java
+// via libc setenv does not reach Go's environment cache, so it must be set
+// here with os.Setenv. Failures never block the agent start.
+func ensureCACertFile() {
+	defer func() { _ = recover() }()
+	if os.Getenv("SSL_CERT_FILE") != "" {
+		return
+	}
+	if info, err := os.Stat(bundledCAPath); err != nil || info.Size() == 0 {
+		if err := os.MkdirAll(filepath.Dir(bundledCAPath), 0o755); err != nil {
+			return
+		}
+		if err := os.WriteFile(bundledCAPath, bundledCA, 0o644); err != nil {
+			return
+		}
+	}
+	abs, err := filepath.Abs(bundledCAPath)
+	if err != nil {
+		return
+	}
+	_ = os.Setenv("SSL_CERT_FILE", abs)
+}
 
 func watchDebugLogMarker(ctx context.Context) {
 	go func() {
@@ -112,6 +147,7 @@ func StartNezha(address, secret *C.char, tls C.int, uuid *C.char, allowCommands 
 
 	agentConfig = config
 	publishRuntimeConfig(config)
+	ensureCACertFile()
 	setEnv()
 	// Do not emit the dashboard address or credentials into server logs.
 	logger.InitDefaultLogger(false, service.ConsoleLogger)

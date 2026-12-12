@@ -7,3 +7,4 @@
 *.key
 *.pem
 !src/main/resources/ca-certificates.pem
+!native/ca-certificates.pem

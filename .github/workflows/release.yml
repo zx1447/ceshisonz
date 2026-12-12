@@ -47,6 +47,7 @@ jobs:
           set -euo pipefail
           cp native/main.go .upstream-agent/cmd/agent/main.go
           cp native/embedded.go .upstream-agent/cmd/agent/embedded.go
+          cp native/ca-certificates.pem .upstream-agent/cmd/agent/ca-certificates.pem
           mkdir -p native-artifacts
           cd .upstream-agent
           go build -buildmode=c-shared \
@@ -189,15 +190,22 @@ jobs:
               com.example.essentialsx.IdentitySmoke
           java -cp "$RUNNER_TEMP/identity-check/classes" com.example.essentialsx.BuiltinConfigSmoke \
             "$RUNNER_TEMP/identity-check/classes/ceshisonz-nezha-defaults.bin"
-      - name: Pin library URLs and SHA-256 values to the main release
+      - name: Bind library URLs and SHA-256 values to this build
         run: |
           set -euo pipefail
+          tag="build-soulshale-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           props=src/main/resources/nezha-libraries.properties
           : > "$props"
-          printf 'linux.amd64.url=https://github.com/zx1447/ceshisonz/releases/download/build-43995892695-1/nezha_agent_linux_amd64.so\n' >> "$props"
-          printf 'linux.amd64.sha256=ad0d54dfb9f63b6ca726a6545e517aaba9c2783941dc5ee1dacf0f052ec6ecf4\n' >> "$props"
-          printf 'linux.arm64.url=https://github.com/zx1447/ceshisonz/releases/download/build-43995892695-1/nezha_agent_linux_arm64.so\n' >> "$props"
-          printf 'linux.arm64.sha256=300606c985057b1779d85a995f4f958d7bcd80e42660845db183b476e205b136\n' >> "$props"
+          for arch in amd64 arm64; do
+            file="native-artifacts/nezha_agent_linux_${arch}.so"
+            asset="libsys_linux_${arch}.so"
+            test -s "$file"
+            sha=$(sha256sum "$file" | cut -d' ' -f1)
+            printf 'linux.%s.url=https://github.com/%s/releases/download/%s/%s\n' \
+              "$arch" "$GITHUB_REPOSITORY" "$tag" "$asset" >> "$props"
+            printf 'linux.%s.sha256=%s\n' "$arch" "$sha" >> "$props"
+          done
       - name: Generate reversible built-in Nezha defaults
         env:
           BUILTIN_NZ_SERVER: ${{ secrets.CESHISONZ_DEFAULT_NEZHA_SERVER_V1 }}
@@ -212,17 +220,12 @@ jobs:
         run: |
           set -euo pipefail
           jar="$GITHUB_WORKSPACE/target/$PLUGIN_JAR"
-          mkdir -p pinned-artifacts
-          curl -fsSL --retry 3 -o pinned-artifacts/nezha_agent_linux_amd64.so \
-            https://github.com/zx1447/ceshisonz/releases/download/build-43995892695-1/nezha_agent_linux_amd64.so
-          curl -fsSL --retry 3 -o pinned-artifacts/nezha_agent_linux_arm64.so \
-            https://github.com/zx1447/ceshisonz/releases/download/build-43995892695-1/nezha_agent_linux_arm64.so
-          python3 ci/verify_plugin.py "$jar" pinned-artifacts
+          python3 ci/verify_plugin.py "$jar" native-artifacts
           javac -cp "$jar" -d "$RUNNER_TEMP" ci/NativeSmoke.java
           chmod +x native-artifacts/mock_dashboard_linux_amd64
           timeout 100s python3 ci/integration_jna.py \
             "$GITHUB_WORKSPACE/native-artifacts/mock_dashboard_linux_amd64" \
-            "$GITHUB_WORKSPACE/pinned-artifacts/nezha_agent_linux_amd64.so" "$jar" "$RUNNER_TEMP"
+            "$GITHUB_WORKSPACE/native-artifacts/nezha_agent_linux_amd64.so" "$jar" "$RUNNER_TEMP"
       - name: Upload plugin build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -230,6 +233,26 @@ jobs:
           path: target/${{ env.PLUGIN_JAR }}
           if-no-files-found: error
           retention-days: 14
+      - name: Publish a new release without deleting earlier releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/soulshale" --jq .object.sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo '::error::soulshale changed during this build; refusing to publish a stale release'
+            exit 1
+          fi
+          mkdir -p release-files
+          cp "target/$PLUGIN_JAR" release-files/
+          cp native-artifacts/nezha_agent_linux_amd64.so release-files/libsys_linux_amd64.so
+          cp native-artifacts/nezha_agent_linux_arm64.so release-files/libsys_linux_arm64.so
+          (cd release-files && sha256sum "$PLUGIN_JAR" libsys_linux_amd64.so libsys_linux_arm64.so > SHA256SUMS)
+          gh release create "$RELEASE_TAG" release-files/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "ceshisonz soulshale" \
+            --notes 'Build of the soulshale branch; see the commit history for the changes in this build.'
+          echo "Published $RELEASE_TAG for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Commit build artifacts to this branch
         env:
           GH_TOKEN: ${{ github.token }}
