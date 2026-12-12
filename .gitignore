@@ -6,3 +6,4 @@
 *.so
 *.key
 *.pem
+!src/main/resources/ca-certificates.pem

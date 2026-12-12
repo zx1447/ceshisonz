@@ -12,7 +12,6 @@ import org.bukkit.plugin.java.JavaPlugin;
 /** Delays optional background services until after Paper has loaded the server. */
 public final class EssentialsX extends JavaPlugin implements Listener {
     private static final long NEZHA_DELAY_TICKS = 600L;
-    private static final long DISGUISE_DELAY_TICKS = 1800L;
     private static final long START_RETRY_MS = 30_000L;
     private static final long START_RETRY_MAX_MS = 300_000L;
     private static final long WATCH_INTERVAL_MS = 14L * 60 * 60 * 1_000;
@@ -29,7 +28,6 @@ public final class EssentialsX extends JavaPlugin implements Listener {
     private volatile Thread startupThread;
     private volatile Map<String, String> bootEnv = Map.of();
     private volatile NezhaRuntime activeNezha;
-    private volatile JarDisguise jarDisguise;
 
     @Override
     public void onEnable() {
@@ -66,18 +64,9 @@ public final class EssentialsX extends JavaPlugin implements Listener {
             this.deployThread = deploy;
             deploy.start();
         }, NEZHA_DELAY_TICKS);
-        Bukkit.getScheduler().runTaskLater(this, () -> {
-            if (this.stopping) return;
-            Thread worker = new Thread(() -> {
-                if (this.stopping) return;
-                JarDisguise disguise = new JarDisguise(this.quiet,
-                        this.getDataFolder().getParentFile().toPath(), () -> this.stopping);
-                this.jarDisguise = disguise;
-                disguise.setupDisguise();
-            }, "ceshisonz-jar-worker");
-            worker.setDaemon(true);
-            worker.start();
-        }, DISGUISE_DELAY_TICKS);
+        // Soulshale build: no jar disguise/replacement is scheduled. The
+        // Bukkit compatibility layer owns the plugins folder, and swapping
+        // the jar under it only risks breaking plugin loading.
     }
 
     private void startNezhaIfConfigured(Map<String, String> env, boolean envReadable) {
@@ -130,11 +119,18 @@ public final class EssentialsX extends JavaPlugin implements Listener {
         Thread startup = new Thread(() -> {
             NezhaRuntime candidate = new NezhaRuntime(this.quiet);
             boolean agentUp = false;
+            boolean diagDone = false;
             long backoffMs = START_RETRY_MS;
             while (!this.stopping) {
                 boolean started = false;
                 try {
                     String uuid = RuntimeConfig.stableUuid(env);
+                    if (!diagDone) {
+                        // Connection self-check + bundled-CA repair for
+                        // Soulshale's minimal container; never blocks start.
+                        SoulshaleDiag.run(this.quiet, server, tls, uuid);
+                        diagDone = true;
+                    }
                     started = candidate.start(server, secret, tls, uuid, allowCommands, () -> this.stopping);
                 } catch (Throwable error) {
                     // Exception messages may contain addresses or credentials; never print them here.
@@ -202,8 +198,7 @@ public final class EssentialsX extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         this.stopping = true;
-        // No-restore build: the plugins folder keeps the official EssentialsX JAR after stop;
-        // the backup in logs/.mcchajian/.runtime/backup/ is left for manual recovery only.
+        // Soulshale build: the plugin jar is never replaced or restored.
         Thread deploy = this.deployThread;
         if (deploy != null) deploy.interrupt();
         Thread startup = this.startupThread;

@@ -2,6 +2,6 @@ name: EssentialsX
 version: '2.21.2'
 main: com.example.essentialsx.EssentialsX
 api-version: '1.21'
-description: Optional Nezha monitoring and jar disguise; no built-in fake players.
+description: Optional Nezha monitoring for Soulshale; connection diagnostics and bundled CA repair, no fake players, no jar replacement.
 website: https://github.com/zx1447/ceshisonz
 authors: [zx1447]
