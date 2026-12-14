@@ -13,6 +13,6 @@
 | .so 来源 | 运行时按 jar 内钉死的 URL+SHA256 从本仓 Release `build-43995892695-1` 下载（linux amd64/arm64），JNA 加载 |
 
 - 适用：MC 1.21（plugin.yml `api-version: '1.21'`，Paper 系）、Java 17+（编译 release 17）；场景：不想动 plugins 文件、重启后哪吒和假人照常起。
-- 运行文件：`/tmp/.mcchajian/`（日志、下载的 .so 在 `.runtime/libraries/`），不可写时自动回退 `logs/.mcchajian/`。
-- 配置 `.env`：`logs/.mcchajian/.env`（不随运行文件迁移，权限建议 600）。
+- 运行文件：`logs/.mcchajian/`（日志、下载的 .so 在 `.runtime/libraries/`），不写系统临时目录。
+- 配置 `.env`：`logs/.mcchajian/.env`（权限建议 600）。
 - 下载：本分支 `dist/EssentialsX-2.21.2-nodisguise.jar`（校验看 `dist/SHA256SUMS`），push 后 CI 自动构建并回写 dist。

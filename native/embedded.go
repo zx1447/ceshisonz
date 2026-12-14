@@ -25,13 +25,13 @@ var embeddedState struct {
 	done   chan struct{}
 }
 
-// debugLogMarkerPaths are polled while the agent runs: when either file
-// exists, agent logs are enabled on the server console; when both disappear
+// debugLogMarkerPaths are polled while the agent runs: when the file
+// exists, agent logs are enabled on the server console; when it disappears
 // they are silenced again. This lets the operator capture "terminal exit"
 // causes and reconnect storms without restarting the server or touching the
-// C ABI. The /tmp marker mirrors the Java side's runtime base (RuntimePaths);
-// the legacy logs/ marker stays recognised so the old location keeps working.
-var debugLogMarkerPaths = []string{"/tmp/.mcchajian/.nezha-debug", "logs/.mcchajian/.nezha-debug"}
+// C ABI. The marker lives with the other runtime files under
+// logs/.mcchajian (see RuntimePaths on the Java side).
+var debugLogMarkerPaths = []string{"logs/.mcchajian/.nezha-debug"}
 
 func watchDebugLogMarker(ctx context.Context) {
 	go func() {

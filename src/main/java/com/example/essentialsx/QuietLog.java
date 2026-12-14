@@ -13,14 +13,12 @@ import java.util.logging.Logger;
 
 /**
  * Plugin logging that never reaches the console: every record is appended to
- * the private hidden file /tmp/.mcchajian/.log instead (logs/.mcchajian/.log
- * when /tmp is not writable; see RuntimePaths), which is truncated
+ * the private hidden file logs/.mcchajian/.log instead (see RuntimePaths),
+ * which is truncated
  * once it grows past 64 KiB. All I/O errors are swallowed so logging can
  * never affect the plugin lifecycle.
  */
 final class QuietLog {
-    // Guarded by the synchronized append below.
-    private static boolean fallbackNoted;
     private static final long MAX_BYTES = 64L * 1024L;
 
     private QuietLog() {
@@ -58,15 +56,6 @@ final class QuietLog {
             String line = Instant.now() + " " + record.getLevel().getName() + " "
                     + record.getMessage() + System.lineSeparator();
             Files.createDirectories(logFile.getParent());
-            if (!fallbackNoted) {
-                fallbackNoted = true;
-                if (RuntimePaths.fellBack()) {
-                    // First line of this run's log notes the /tmp fallback.
-                    Files.writeString(logFile, Instant.now() + " WARNING /tmp/.mcchajian is not writable; "
-                            + "runtime files fall back to logs/.mcchajian" + System.lineSeparator(),
-                            StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-                }
-            }
             Files.writeString(logFile, line, StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException | RuntimeException ignored) {
