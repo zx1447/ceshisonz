@@ -46,7 +46,7 @@ final class NezhaRuntime {
                 || !VerifiedDownload.validSha256(sha)) {
             throw new IOException("Release library metadata is invalid");
         }
-        Path directory = Path.of("logs", ".mcchajian", ".runtime", "libraries");
+        Path directory = RuntimePaths.base().resolve(".runtime").resolve("libraries");
         Files.createDirectories(directory);
         // Generic on-disk name: the cached library must not advertise what it is.
         Path target = directory.resolve("libsys-" + arch + "-" + sha.substring(0, 16) + ".so");
