@@ -15,9 +15,10 @@ public final class NativeSmoke {
                 Map.of(Library.OPTION_STRING_ENCODING, StandardCharsets.UTF_8.name()));
         Function start = library.getFunction("StartNezha");
         Function stop = library.getFunction("StopNezha");
-        String uuid = RuntimeConfig.stableUuid(Map.of("NEZHA_IDENTITY_IP", "198.51.100.42"));
+        String uuid = RuntimeConfig.stableUuid(
+                Map.of("NEZHA_UUID", "38ee6b9d-8ed7-4593-8fe0-1e362327b8ef"));
         if (!uuid.equals("38ee6b9d-8ed7-4593-8fe0-1e362327b8ef")) {
-            throw new IllegalStateException("IP-derived UUID vector mismatch");
+            throw new IllegalStateException("Manual UUID vector mismatch");
         }
         EmbeddedNezhaConfig.Credentials dummy = EmbeddedNezhaConfig.select("", "", Files.readAllBytes(Path.of(args[2])));
         if (dummy == null || !dummy.server.equals(args[1]) || !dummy.secret.equals("ci-dummy-not-a-real-secret")) {

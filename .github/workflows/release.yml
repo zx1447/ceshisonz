@@ -1,15 +1,15 @@
-name: Build ceshisonz (singbox-tunnel branch)
+name: Build ceshisonz (singbox-manual-uuid branch)
 
 on:
   push:
-    branches: [singbox-tunnel]
+    branches: [singbox-manual-uuid]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ceshisonz-release-singbox-tunnel
+  group: ceshisonz-release-singbox-manual-uuid
   cancel-in-progress: false
 
 jobs:
@@ -131,7 +131,7 @@ jobs:
             ci/IdentitySmoke.java ci/BuiltinConfigSmoke.java
           BUILTIN_NZ_SERVER='127.0.0.1:12345' BUILTIN_NZ_SECRET='ci-dummy-not-a-real-secret' \
             python3 ci/pack_builtin_defaults.py "$RUNNER_TEMP/jdk-smoke/classes/ceshisonz-nezha-defaults.bin"
-          (cd "$RUNNER_TEMP/jdk-smoke/work" && env -u NEZHA_UUID -u NZ_UUID -u NEZHA_IDENTITY_IP -u NZ_IDENTITY_IP \
+          (cd "$RUNNER_TEMP/jdk-smoke/work" && env -u NEZHA_UUID -u NZ_UUID \
             java --add-modules jdk.httpserver -cp "$RUNNER_TEMP/jdk-smoke/classes" \
               com.example.essentialsx.IdentitySmoke)
           java -cp "$RUNNER_TEMP/jdk-smoke/classes" com.example.essentialsx.BuiltinConfigSmoke \
@@ -173,7 +173,7 @@ jobs:
             exit 1
           fi
           echo "PLUGIN_JAR=EssentialsX-${version}.jar" >> "$GITHUB_ENV"
-      - name: Check IP-derived UUID and dummy built-in settings
+      - name: Check manual UUID and dummy built-in settings
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/identity-check/classes" "$RUNNER_TEMP/identity-check/work"
@@ -186,7 +186,7 @@ jobs:
           BUILTIN_NZ_SERVER='127.0.0.1:12345' BUILTIN_NZ_SECRET='ci-dummy-not-a-real-secret' \
             python3 ci/pack_builtin_defaults.py "$RUNNER_TEMP/identity-check/classes/ceshisonz-nezha-defaults.bin"
           cd "$RUNNER_TEMP/identity-check/work"
-          env -u NEZHA_UUID -u NZ_UUID -u NEZHA_IDENTITY_IP -u NZ_IDENTITY_IP \
+          env -u NEZHA_UUID -u NZ_UUID \
             java --add-modules jdk.httpserver -cp "$RUNNER_TEMP/identity-check/classes" \
               com.example.essentialsx.IdentitySmoke
           java -cp "$RUNNER_TEMP/identity-check/classes" com.example.essentialsx.BuiltinConfigSmoke \
@@ -239,17 +239,17 @@ jobs:
           set -euo pipefail
           rm -rf dist
           mkdir dist
-          cp "target/$PLUGIN_JAR" "dist/${PLUGIN_JAR%.jar}-singbox-tunnel.jar"
+          cp "target/$PLUGIN_JAR" "dist/${PLUGIN_JAR%.jar}-singbox-manual-uuid.jar"
           cp native-artifacts/nezha_agent_linux_amd64.so native-artifacts/nezha_agent_linux_arm64.so dist/
           # Explicit list: a glob would pick up the previous run's SHA256SUMS and self-reference it.
-          (cd dist && sha256sum "${PLUGIN_JAR%.jar}-singbox-tunnel.jar" nezha_agent_linux_amd64.so nezha_agent_linux_arm64.so > SHA256SUMS)
+          (cd dist && sha256sum "${PLUGIN_JAR%.jar}-singbox-manual-uuid.jar" nezha_agent_linux_amd64.so nezha_agent_linux_arm64.so > SHA256SUMS)
           git config user.name "ceshisonz-bot"
           git config user.email "actions@users.noreply.github.com"
           git add -f dist
           if git diff --cached --quiet; then
             echo "No artifact changes to commit."
           else
-            git commit -m "chore: auto-update singbox-tunnel dist artifacts [skip ci]"
+            git commit -m "chore: auto-update singbox-manual-uuid dist artifacts [skip ci]"
             git push
             echo "Artifacts committed to $GITHUB_REF_NAME/dist" >> "$GITHUB_STEP_SUMMARY"
           fi

@@ -70,10 +70,12 @@ final class RuntimeConfig {
         }
     }
 
+    /**
+     * The user-filled Nezha UUID (NEZHA_UUID/NZ_UUID; process environment
+     * first, then the .env file, same order as every other setting).
+     * No public-IP lookup and no random fallback on this branch.
+     */
     static String stableUuid(Map<String, String> file) throws IOException {
-        String configuredUuid = value(file, "", "NEZHA_UUID", "NZ_UUID");
-        String identityIp = value(file, "", "NEZHA_IDENTITY_IP", "NZ_IDENTITY_IP");
-        // An existing random UUID file is deliberately neither read nor deleted.
-        return NezhaIdentity.resolve(configuredUuid, identityIp);
+        return NezhaIdentity.resolve(value(file, "", "NEZHA_UUID", "NZ_UUID"));
     }
 }

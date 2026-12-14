@@ -35,7 +35,7 @@ try:
         raise RuntimeError("Mock dashboard did not announce a loopback listener")
     address = ready.removeprefix("READY ")
     environment = os.environ.copy()
-    for name in ("NEZHA_UUID", "NZ_UUID", "NEZHA_IDENTITY_IP", "NZ_IDENTITY_IP",
+    for name in ("NEZHA_UUID", "NZ_UUID",
                  "BUILTIN_NZ_SERVER", "BUILTIN_NZ_SECRET"):
         environment.pop(name, None)
     fixture_dir = tempfile.TemporaryDirectory(prefix="ceshisonz-builtin-fixture-", dir=os.getenv("RUNNER_TEMP"))

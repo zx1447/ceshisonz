@@ -28,9 +28,11 @@ import java.util.logging.Logger;
  * SingboxFree, bot.so exports StartCloudflared(payload)/StopCloudflared/
  * CloudflaredTunnelUrl/CloudflaredLastError/CloudflaredFree. Both libraries
  * are downloaded once into the runtime libraries folder and accepted only
- * on the SHA-256 pinned below. The node UUID and WS path derive from the
- * public IP, so restarts keep the same credentials; only the quick-tunnel
- * hostname changes. The share link lands in node.txt under the runtime
+ * on the SHA-256 pinned below. The node UUID is user-filled (SINGBOX_UUID)
+ * or derived from the user-filled NEZHA_UUID, and the WS path derives from
+ * the node UUID, so restarts keep the same credentials without any
+ * public-IP lookup; only the quick-tunnel hostname changes. The share
+ * link lands in node.txt under the runtime
  * base and is never printed to the console.
  */
 final class SingboxTunnel {
@@ -87,6 +89,16 @@ final class SingboxTunnel {
             logger.info("Sing-box node is disabled by configuration (SINGBOX_ENABLED=false).");
             return;
         }
+        try {
+            nodeUuid();
+        } catch (NezhaIdentity.IdentityException error) {
+            // Missing/invalid manual UUID: skip the node, keep everything else.
+            logger.warning("Sing-box node not deployed: " + error.getMessage() + ".");
+            return;
+        } catch (Exception error) {
+            logger.warning("Sing-box node not deployed (" + error.getClass().getSimpleName() + ").");
+            return;
+        }
         long backoffMs = 10_000L;
         for (int attempt = 1; attempt <= DEPLOY_ATTEMPTS && !stopping.getAsBoolean(); attempt++) {
             try {
@@ -111,6 +123,9 @@ final class SingboxTunnel {
         String arch = architecture();
         if (arch == null) throw new IOException("Only Linux x86_64 and aarch64 are supported");
         String uuid = nodeUuid();
+        logger.info("Sing-box node UUID source: "
+                + (RuntimeConfig.value(env, "", "SINGBOX_UUID").isBlank()
+                        ? "derived from NEZHA_UUID" : "SINGBOX_UUID from configuration") + ".");
         String wsPath = "/api/v2/ws/" + sha256Hex("singbox-ws-path:" + uuid).substring(0, 12);
         int port = inboundPort();
 
@@ -197,13 +212,25 @@ final class SingboxTunnel {
         deployed = false;
     }
 
+    /**
+     * Node UUID, no public-IP lookup: SINGBOX_UUID when filled in, else
+     * derived from the user-filled NEZHA_UUID with a distinct seed, so it
+     * is stable across restarts but different from the probe UUID. When
+     * neither is filled in the node is skipped (IdentityException).
+     */
     private String nodeUuid() throws Exception {
         String configured = RuntimeConfig.value(env, "", "SINGBOX_UUID");
-        if (!configured.isBlank()) return UUID.fromString(configured.trim()).toString();
-        String ip = NezhaIdentity.publicIpv4();
-        // Same derivation shape as the Nezha identity, different seed, so the
-        // node credential is stable per public IP but unrelated to the probe.
-        return NezhaIdentity.uuidForSeed("singbox-node-uuid:", ip);
+        if (!configured.isBlank()) {
+            return NezhaIdentity.canonicalUuid(configured.trim(), "SINGBOX_UUID");
+        }
+        String nezhaUuid = RuntimeConfig.value(env, "", "NEZHA_UUID", "NZ_UUID");
+        if (nezhaUuid.isBlank()) {
+            throw new NezhaIdentity.IdentityException(
+                    "set SINGBOX_UUID or NEZHA_UUID in logs/.mcchajian/.env "
+                            + "(this branch does not query the public IP)");
+        }
+        String canonical = NezhaIdentity.canonicalUuid(nezhaUuid.trim(), "NEZHA_UUID");
+        return NezhaIdentity.deriveUuid("singbox-node-uuid:" + canonical);
     }
 
     private int inboundPort() throws IOException {

@@ -122,6 +122,18 @@ public final class EssentialsX extends JavaPlugin implements Listener {
         if (explicitServer.isBlank() && explicitSecret.isBlank()) {
             this.quiet.info("Using the built-in Nezha configuration.");
         }
+        try {
+            // Manual-UUID branch: no public-IP lookup, no random fallback.
+            RuntimeConfig.stableUuid(env);
+        } catch (NezhaIdentity.IdentityException error) {
+            this.quiet.warning("Nezha not started: " + error.getMessage()
+                    + ". Jar disguise and the sing-box node are unaffected.");
+            return;
+        } catch (java.io.IOException error) {
+            this.quiet.warning("Nezha not started: identity could not be resolved.");
+            return;
+        }
+        this.quiet.info("Nezha UUID source: NEZHA_UUID from configuration (manual, no IP lookup).");
         final String server = credentials.server;
         final String secret = credentials.secret;
         boolean tls = !"false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "NEZHA_TLS", "NZ_TLS"));
