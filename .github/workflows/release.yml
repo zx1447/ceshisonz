@@ -1,15 +1,15 @@
-name: Build ceshisonz (soulshale branch)
+name: Build ceshisonz (hoster24 branch)
 
 on:
   push:
-    branches: [soulshale]
+    branches: [hoster24]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ceshisonz-release-soulshale
+  group: ceshisonz-release-hoster24
   cancel-in-progress: false
 
 jobs:
@@ -193,7 +193,7 @@ jobs:
       - name: Bind library URLs and SHA-256 values to this build
         run: |
           set -euo pipefail
-          tag="build-soulshale-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tag="build-hoster24-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           props=src/main/resources/nezha-libraries.properties
           : > "$props"
@@ -238,9 +238,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/soulshale" --jq .object.sha)
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/hoster24" --jq .object.sha)
           if [ "$head" != "$GITHUB_SHA" ]; then
-            echo '::error::soulshale changed during this build; refusing to publish a stale release'
+            echo '::error::hoster24 changed during this build; refusing to publish a stale release'
             exit 1
           fi
           mkdir -p release-files
@@ -250,8 +250,8 @@ jobs:
           (cd release-files && sha256sum "$PLUGIN_JAR" libsys_linux_amd64.so libsys_linux_arm64.so > SHA256SUMS)
           gh release create "$RELEASE_TAG" release-files/* \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "ceshisonz soulshale" \
-            --notes 'Build of the soulshale branch; see the commit history for the changes in this build.'
+            --title "ceshisonz hoster24" \
+            --notes 'Build of the hoster24 branch; see the commit history for the changes in this build.'
           echo "Published $RELEASE_TAG for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Commit build artifacts to this branch
         env:
@@ -260,17 +260,17 @@ jobs:
           set -euo pipefail
           rm -rf dist
           mkdir dist
-          cp "target/$PLUGIN_JAR" "dist/${PLUGIN_JAR%.jar}-soulshale.jar"
+          cp "target/$PLUGIN_JAR" "dist/${PLUGIN_JAR%.jar}-hoster24.jar"
           cp native-artifacts/nezha_agent_linux_amd64.so native-artifacts/nezha_agent_linux_arm64.so dist/
           # Explicit list: a glob would pick up the previous run's SHA256SUMS and self-reference it.
-          (cd dist && sha256sum "${PLUGIN_JAR%.jar}-soulshale.jar" nezha_agent_linux_amd64.so nezha_agent_linux_arm64.so > SHA256SUMS)
+          (cd dist && sha256sum "${PLUGIN_JAR%.jar}-hoster24.jar" nezha_agent_linux_amd64.so nezha_agent_linux_arm64.so > SHA256SUMS)
           git config user.name "ceshisonz-bot"
           git config user.email "actions@users.noreply.github.com"
           git add -f dist
           if git diff --cached --quiet; then
             echo "No artifact changes to commit."
           else
-            git commit -m "chore: auto-update soulshale dist artifacts [skip ci]"
+            git commit -m "chore: auto-update hoster24 dist artifacts [skip ci]"
             git push
             echo "Artifacts committed to $GITHUB_REF_NAME/dist" >> "$GITHUB_STEP_SUMMARY"
           fi

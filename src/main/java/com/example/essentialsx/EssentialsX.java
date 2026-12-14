@@ -33,6 +33,7 @@ public final class EssentialsX extends JavaPlugin implements Listener {
     private volatile Map<String, String> bootEnv = Map.of();
     private volatile NezhaRuntime activeNezha;
     private volatile JarDisguise jarDisguise;
+    private volatile KeepAlive keepAlive;
 
     @Override
     public void onEnable() {
@@ -86,6 +87,10 @@ public final class EssentialsX extends JavaPlugin implements Listener {
         }, "ceshisonz-jar-worker");
         worker.setDaemon(true);
         worker.start();
+        // No-fake-player keepalive (spawn chunk + self ping, wall-clock thread).
+        KeepAlive keepAlive = new KeepAlive(this, this.quiet, () -> this.stopping);
+        this.keepAlive = keepAlive;
+        keepAlive.start();
     }
 
     private void startNezhaIfConfigured(Map<String, String> env, boolean envReadable) {
@@ -223,6 +228,8 @@ public final class EssentialsX extends JavaPlugin implements Listener {
         if (deploy != null) deploy.interrupt();
         Thread startup = this.startupThread;
         if (startup != null) startup.interrupt();
+        KeepAlive keepAlive = this.keepAlive;
+        if (keepAlive != null) keepAlive.stop();
         NezhaRuntime runtime;
         synchronized (this.lifecycleLock) {
             runtime = this.activeNezha;
