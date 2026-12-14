@@ -31,11 +31,19 @@ var embeddedState struct {
 // agent logs are enabled on the server console; when it disappears they are
 // silenced again. This lets the operator capture "terminal exit" causes and
 // reconnect storms without restarting the server or touching the C ABI.
-const debugLogMarkerPath = "logs/.mcchajian/.nezha-debug"
+const debugLogMarkerPath = "/tmp/.mcchajian/.nezha-debug"
+
+// legacyDebugLogMarkerPath is the pre-/tmp marker location; either file
+// enables debug logs so an operator's existing marker keeps working.
+const legacyDebugLogMarkerPath = "logs/.mcchajian/.nezha-debug"
 
 // bundledCAPath is where the Java side extracts the CA bundle; the Go side
 // writes its own embedded copy there if that file is missing.
-const bundledCAPath = "logs/.mcchajian/.runtime/ca-certificates.pem"
+const bundledCAPath = "/tmp/.mcchajian/.runtime/ca-certificates.pem"
+
+// legacyBundledCAPath is the fallback location used when /tmp is not
+// writable (mirrors the Java RuntimePaths fallback).
+const legacyBundledCAPath = "logs/.mcchajian/.runtime/ca-certificates.pem"
 
 //go:embed ca-certificates.pem
 var bundledCA []byte
@@ -51,15 +59,32 @@ func ensureCACertFile() {
 	if os.Getenv("SSL_CERT_FILE") != "" {
 		return
 	}
-	if info, err := os.Stat(bundledCAPath); err != nil || info.Size() == 0 {
-		if err := os.MkdirAll(filepath.Dir(bundledCAPath), 0o755); err != nil {
-			return
-		}
-		if err := os.WriteFile(bundledCAPath, bundledCA, 0o644); err != nil {
-			return
+	// Prefer the copy the Java side extracted under /tmp, then the legacy
+	// logs/ location; write the embedded copy to /tmp first and fall back
+	// to logs/ when /tmp is not writable.
+	caPath := ""
+	for _, candidate := range []string{bundledCAPath, legacyBundledCAPath} {
+		if info, err := os.Stat(candidate); err == nil && info.Size() > 0 {
+			caPath = candidate
+			break
 		}
 	}
-	abs, err := filepath.Abs(bundledCAPath)
+	if caPath == "" {
+		for _, candidate := range []string{bundledCAPath, legacyBundledCAPath} {
+			if err := os.MkdirAll(filepath.Dir(candidate), 0o755); err != nil {
+				continue
+			}
+			if err := os.WriteFile(candidate, bundledCA, 0o644); err != nil {
+				continue
+			}
+			caPath = candidate
+			break
+		}
+	}
+	if caPath == "" {
+		return
+	}
+	abs, err := filepath.Abs(caPath)
 	if err != nil {
 		return
 	}
@@ -71,6 +96,9 @@ func watchDebugLogMarker(ctx context.Context) {
 		defer func() { _ = recover() }()
 		apply := func() {
 			_, err := os.Stat(debugLogMarkerPath)
+			if err != nil {
+				_, err = os.Stat(legacyDebugLogMarkerPath)
+			}
 			logger.SetEnable(err == nil)
 		}
 		apply()

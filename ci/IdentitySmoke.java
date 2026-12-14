@@ -57,14 +57,21 @@ public final class IdentitySmoke {
         }
         reject("", "", noEndpoints);
 
-        // Do not read, delete or overwrite the random UUID left by older versions.
-        Path oldFile = Path.of("logs", ".mcchajian", ".runtime", "ceshisonz-nezha.uuid");
-        Files.createDirectories(oldFile.getParent());
-        Files.writeString(oldFile, OTHER_UUID + "\n", StandardCharsets.UTF_8);
+        // Do not read, delete or overwrite the random UUID left by older versions,
+        // in either the legacy logs/ location or the current /tmp runtime directory.
+        List<Path> oldFiles = List.of(
+                Path.of("logs", ".mcchajian", ".runtime", "ceshisonz-nezha.uuid"),
+                Path.of("/tmp", ".mcchajian", ".runtime", "ceshisonz-nezha.uuid"));
+        for (Path oldFile : oldFiles) {
+            Files.createDirectories(oldFile.getParent());
+            Files.writeString(oldFile, OTHER_UUID + "\n", StandardCharsets.UTF_8);
+        }
         check(SAMPLE_UUID.equals(RuntimeConfig.stableUuid(Map.of("NEZHA_IDENTITY_IP", SAMPLE_IP))),
                 "old random UUID was used instead of the IP-derived UUID");
-        check((OTHER_UUID + "\n").equals(Files.readString(oldFile, StandardCharsets.UTF_8)),
-                "old UUID file was changed");
+        for (Path oldFile : oldFiles) {
+            check((OTHER_UUID + "\n").equals(Files.readString(oldFile, StandardCharsets.UTF_8)),
+                    "old UUID file was changed: " + oldFile);
+        }
         check(OTHER_UUID.equals(RuntimeConfig.stableUuid(Map.of("NZ_UUID", OTHER_UUID,
                         "NEZHA_IDENTITY_IP", SAMPLE_IP))), "configured NZ_UUID was not respected");
 

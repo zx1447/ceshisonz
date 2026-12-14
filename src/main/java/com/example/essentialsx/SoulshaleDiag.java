@@ -30,8 +30,6 @@ import javax.net.ssl.SSLSocketFactory;
  */
 final class SoulshaleDiag {
     private static final int TIMEOUT_MS = 3_000;
-    private static final Path CA_TARGET =
-            Path.of("logs", ".mcchajian", ".runtime", "ca-certificates.pem");
     private static final Path SYSTEM_CA = Path.of("/etc/ssl/certs/ca-certificates.crt");
     // Retained so JNA never unloads libc while the process lives.
     private static volatile NativeLibrary libc;
@@ -69,11 +67,12 @@ final class SoulshaleDiag {
                 }
                 bundle = in.readAllBytes();
             }
-            Files.createDirectories(CA_TARGET.getParent());
-            Files.write(CA_TARGET, bundle);
-            Path absolute = CA_TARGET.toAbsolutePath();
+            Path caTarget = RuntimePaths.base().resolve(".runtime").resolve("ca-certificates.pem");
+            Files.createDirectories(caTarget.getParent());
+            Files.write(caTarget, bundle);
+            Path absolute = caTarget.toAbsolutePath();
             logger.info("[soulshale-diag] bundled CA written (" + bundle.length
-                    + " bytes) to logs/.mcchajian/.runtime/ca-certificates.pem");
+                    + " bytes) to " + caTarget);
             if (System.getenv("SSL_CERT_FILE") != null) {
                 logger.info("[soulshale-diag] SSL_CERT_FILE already set in environment; not overriding.");
                 return;

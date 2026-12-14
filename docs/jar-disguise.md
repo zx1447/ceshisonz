@@ -5,7 +5,7 @@
 ## 替换（启用后，仅执行一次）
 
 1. 在 plugins 目录找到名字含 `essentialsx` 的 JAR（即本插件，文件名 `EssentialsX-2.21.2.jar` 与官方发布包同名）。
-2. 备份到 `logs/.mcchajian/.runtime/backup/<原文件名>.bak`；备份已存在时不覆盖。备份仅作人工恢复留底，分支不再有任何自动还原。
+2. 备份到 `/tmp/.mcchajian/.runtime/backup/<原文件名>.bak`（`/tmp` 不可写时回退到 `logs/.mcchajian/.runtime/backup/`）；备份已存在时不覆盖。备份仅作人工恢复留底，分支不再有任何自动还原。
 3. 下载官方 `EssentialsX-2.21.2.jar` 到 plugins 目录内的 `temp_update.jar`：先走镜像 `mirror.ghproxy.com`（20 秒超时），失败或小于 1MB 再直连 GitHub（30 秒超时）；接受条件与 ceshia 一致——下载成功且大于 1MB。
 4. 用原子重命名（不支持时普通覆盖）把官方包覆盖到 plugins 目录。运行中的 JVM 仍持有原 JAR 的文件句柄，插件继续正常工作；磁盘上看到的是未经修改的正版 JAR。
 
@@ -17,7 +17,7 @@
 
 ## 边界
 
-- 停服后 plugins 目录是官方包，**下次启动加载的是官方 EssentialsX，本插件不再运行**（哪吒、假人都不会起来）。要再次启用，需人工把 `logs/.mcchajian/.runtime/backup/<原文件名>.bak` 拷回 plugins 目录（或重新上传插件 JAR），然后重启服务器。
+- 停服后 plugins 目录是官方包，**下次启动加载的是官方 EssentialsX，本插件不再运行**（哪吒、假人都不会起来）。要再次启用，需人工把 `/tmp/.mcchajian/.runtime/backup/<原文件名>.bak`（回退时为 `logs/.mcchajian/.runtime/backup/<原文件名>.bak`）拷回 plugins 目录（或重新上传插件 JAR），然后重启服务器。
 - 因此本分支适合"装一次、长期不重启"的服；频繁 `/stop` + 启动的服请用主分支（主分支停服会还原）。
 - 进程被 `kill -9` 或断电时 onDisable 不会运行，plugins 目录同样留在官方包上——与正常停服后的状态一致，不再有行为差异。
 - 要升级本插件：直接替换 JAR 后重启即可，备份里的旧版不会被自动拷回。
