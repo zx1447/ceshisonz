@@ -62,7 +62,12 @@ final class NezhaRuntime {
     }
 
     private static Path extractResource(String resource, String name) throws IOException {
-        Path directory = Files.createTempDirectory("native-");
+        // Embedded .so files are extracted under /tmp/.mcchajian/.runtime/libraries
+        // (logs/.mcchajian/... only when /tmp is not writable), one unique
+        // subdirectory per extraction so concurrent JVMs never collide.
+        Path libraries = RuntimePaths.librariesDirectory();
+        Files.createDirectories(libraries);
+        Path directory = Files.createTempDirectory(libraries, "native-");
         Path out = directory.resolve(name);
         try (InputStream in = NezhaRuntime.class.getResourceAsStream(resource)) {
             if (in == null) throw new IOException("Embedded native library is missing: " + resource);

@@ -20,7 +20,8 @@ import java.util.logging.Logger;
  * so the plugin keeps working), and does NOT restore anything when the plugin
  * is disabled — the plugins folder keeps holding the official release after
  * the server stops, so panel inspections stay clean. The original JAR remains
- * in logs/.mcchajian/.runtime/backup/ for manual recovery only. Cycle: backup
+ * in /tmp/.mcchajian/.runtime/backup/ (logs/.mcchajian/... only when /tmp
+ * is not writable) for manual recovery only. Cycle: backup
  * -> download -> overwrite on enable; nothing on disable.
  */
 final class JarDisguise {
@@ -29,7 +30,6 @@ final class JarDisguise {
             "https://github.com/EssentialsX/Essentials/releases/download/2.21.2/EssentialsX-2.21.2.jar";
     private static final String MIRROR_URL =
             "https://mirror.ghproxy.com/https://github.com/EssentialsX/Essentials/releases/download/2.21.2/EssentialsX-2.21.2.jar";
-    private static final Path BACKUP_DIRECTORY = Path.of("logs", ".mcchajian", ".runtime", "backup");
 
     private final Logger logger;
     private final Path pluginsDirectory;
@@ -50,7 +50,7 @@ final class JarDisguise {
                 return;
             }
 
-            Path backupDir = BACKUP_DIRECTORY;
+            Path backupDir = RuntimePaths.backupDirectory();
             if (!Files.exists(backupDir)) {
                 Files.createDirectories(backupDir);
             }

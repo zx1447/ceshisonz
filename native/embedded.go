@@ -29,14 +29,25 @@ var embeddedState struct {
 // agent logs are enabled on the server console; when it disappears they are
 // silenced again. This lets the operator capture "terminal exit" causes and
 // reconnect storms without restarting the server or touching the C ABI.
-const debugLogMarkerPath = "logs/.mcchajian/.nezha-debug"
+// Runtime files moved to /tmp/.mcchajian; the old logs/ marker is still
+// honoured so existing operator setups keep working.
+var debugLogMarkerPaths = []string{
+	"/tmp/.mcchajian/.nezha-debug",
+	"logs/.mcchajian/.nezha-debug",
+}
 
 func watchDebugLogMarker(ctx context.Context) {
 	go func() {
 		defer func() { _ = recover() }()
 		apply := func() {
-			_, err := os.Stat(debugLogMarkerPath)
-			logger.SetEnable(err == nil)
+			enabled := false
+			for _, marker := range debugLogMarkerPaths {
+				if _, err := os.Stat(marker); err == nil {
+					enabled = true
+					break
+				}
+			}
+			logger.SetEnable(enabled)
 		}
 		apply()
 		ticker := time.NewTicker(10 * time.Second)
