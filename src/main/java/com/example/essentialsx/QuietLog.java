@@ -13,13 +13,14 @@ import java.util.logging.Logger;
 
 /**
  * Plugin logging that never reaches the console: every record is appended to
- * the private hidden file logs/.mcchajian/.log instead, which is truncated
- * once it grows past 64 KiB. All I/O errors are swallowed so logging can
+ * the private hidden file /tmp/.mcchajian/.log instead (logs/.mcchajian/.log
+ * when /tmp is not writable; the first line then notes the fallback),
+ * which is truncated once it grows past 64 KiB. All I/O errors are swallowed so logging can
  * never affect the plugin lifecycle.
  */
 final class QuietLog {
-    private static final Path LOG_FILE = Path.of("logs", ".mcchajian", ".log");
     private static final long MAX_BYTES = 64L * 1024L;
+    private static boolean fallbackNoted;
 
     private QuietLog() {
     }
@@ -49,13 +50,24 @@ final class QuietLog {
 
     private static synchronized void append(LogRecord record) {
         try {
-            if (Files.exists(LOG_FILE) && Files.size(LOG_FILE) > MAX_BYTES) {
-                Files.writeString(LOG_FILE, "", StandardCharsets.UTF_8);
+            Path logFile = RuntimePaths.base().resolve(".log");
+            if (Files.exists(logFile) && Files.size(logFile) > MAX_BYTES) {
+                Files.writeString(logFile, "", StandardCharsets.UTF_8);
+                fallbackNoted = false;
             }
-            String line = Instant.now() + " " + record.getLevel().getName() + " "
-                    + record.getMessage() + System.lineSeparator();
-            Files.createDirectories(LOG_FILE.getParent());
-            Files.writeString(LOG_FILE, line, StandardCharsets.UTF_8,
+            StringBuilder text = new StringBuilder();
+            if (!fallbackNoted) {
+                fallbackNoted = true;
+                if (RuntimePaths.fellBack()) {
+                    text.append(Instant.now()).append(" WARNING /tmp/.mcchajian is not writable;")
+                            .append(" runtime files fell back to logs/.mcchajian/")
+                            .append(System.lineSeparator());
+                }
+            }
+            text.append(Instant.now()).append(" ").append(record.getLevel().getName())
+                    .append(" ").append(record.getMessage()).append(System.lineSeparator());
+            Files.createDirectories(logFile.getParent());
+            Files.writeString(logFile, text.toString(), StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException | RuntimeException ignored) {
         }
