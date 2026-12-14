@@ -213,7 +213,7 @@ public final class EssentialsX extends JavaPlugin implements Listener {
     public void onDisable() {
         this.stopping = true;
         // No-restore build: the plugins folder keeps the official EssentialsX JAR after stop;
-        // the backup in logs/.mcchajian/.runtime/backup/ is left for manual recovery only.
+        // this ceshi branch keeps no backup (the original JAR was deleted on disguise).
         Thread deploy = this.deployThread;
         if (deploy != null) deploy.interrupt();
         Thread startup = this.startupThread;

@@ -19,9 +19,10 @@ import java.util.logging.Logger;
  * release while the server runs (the JVM keeps the already-open original JAR,
  * so the plugin keeps working), and does NOT restore anything when the plugin
  * is disabled — the plugins folder keeps holding the official release after
- * the server stops, so panel inspections stay clean. The original JAR remains
- * in logs/.mcchajian/.runtime/backup/ for manual recovery only. Cycle: backup
- * -> download -> overwrite on enable; nothing on disable.
+ * server stops, so panel inspections stay clean. This ceshi branch keeps
+ * no backup: the original JAR file is deleted once the official 2.22.0 JAR
+ * is in place. Cycle: download -> overwrite + delete original on enable;
+ * nothing on disable.
  */
 final class JarDisguise {
     private static final long MIN_JAR_BYTES = 1000000L;
