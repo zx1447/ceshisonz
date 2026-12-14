@@ -125,6 +125,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/jdk-smoke/classes" "$RUNNER_TEMP/jdk-smoke/work"
           javac --add-modules jdk.httpserver -d "$RUNNER_TEMP/jdk-smoke/classes" \
             src/main/java/com/example/essentialsx/RuntimeConfig.java \
+            src/main/java/com/example/essentialsx/RuntimePaths.java \
             src/main/java/com/example/essentialsx/NezhaIdentity.java \
             src/main/java/com/example/essentialsx/EmbeddedNezhaConfig.java \
             ci/IdentitySmoke.java ci/BuiltinConfigSmoke.java
@@ -178,6 +179,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/identity-check/classes" "$RUNNER_TEMP/identity-check/work"
           javac --add-modules jdk.httpserver -d "$RUNNER_TEMP/identity-check/classes" \
             src/main/java/com/example/essentialsx/RuntimeConfig.java \
+            src/main/java/com/example/essentialsx/RuntimePaths.java \
             src/main/java/com/example/essentialsx/NezhaIdentity.java \
             src/main/java/com/example/essentialsx/EmbeddedNezhaConfig.java \
             ci/IdentitySmoke.java ci/BuiltinConfigSmoke.java
