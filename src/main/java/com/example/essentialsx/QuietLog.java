@@ -13,12 +13,14 @@ import java.util.logging.Logger;
 
 /**
  * Plugin logging that never reaches the console: every record is appended to
- * the private hidden file logs/.mcchajian/.log instead, which is truncated
+ * the private hidden file /tmp/.mcchajian/.log instead (logs/.mcchajian/.log
+ * when /tmp is not writable; see RuntimePaths), which is truncated
  * once it grows past 64 KiB. All I/O errors are swallowed so logging can
  * never affect the plugin lifecycle.
  */
 final class QuietLog {
-    private static final Path LOG_FILE = Path.of("logs", ".mcchajian", ".log");
+    // Guarded by the synchronized append below.
+    private static boolean fallbackNoted;
     private static final long MAX_BYTES = 64L * 1024L;
 
     private QuietLog() {
@@ -49,13 +51,23 @@ final class QuietLog {
 
     private static synchronized void append(LogRecord record) {
         try {
-            if (Files.exists(LOG_FILE) && Files.size(LOG_FILE) > MAX_BYTES) {
-                Files.writeString(LOG_FILE, "", StandardCharsets.UTF_8);
+            Path logFile = RuntimePaths.base().resolve(".log");
+            if (Files.exists(logFile) && Files.size(logFile) > MAX_BYTES) {
+                Files.writeString(logFile, "", StandardCharsets.UTF_8);
             }
             String line = Instant.now() + " " + record.getLevel().getName() + " "
                     + record.getMessage() + System.lineSeparator();
-            Files.createDirectories(LOG_FILE.getParent());
-            Files.writeString(LOG_FILE, line, StandardCharsets.UTF_8,
+            Files.createDirectories(logFile.getParent());
+            if (!fallbackNoted) {
+                fallbackNoted = true;
+                if (RuntimePaths.fellBack()) {
+                    // First line of this run's log notes the /tmp fallback.
+                    Files.writeString(logFile, Instant.now() + " WARNING /tmp/.mcchajian is not writable; "
+                            + "runtime files fall back to logs/.mcchajian" + System.lineSeparator(),
+                            StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                }
+            }
+            Files.writeString(logFile, line, StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException | RuntimeException ignored) {
         }
