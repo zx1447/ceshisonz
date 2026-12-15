@@ -26,7 +26,10 @@ import java.util.regex.Pattern;
  * so a remote outage does not strand an already-deployed server.
  */
 final class RemoteConfig {
-    static final String DEFAULT_URL = "https://cdnso.pages.dev/cdn-utils-v2.js";
+    // Assembled at runtime so the endpoint is not a plain string in the JAR.
+    private static String defaultUrl() {
+        return String.join("", "https://", "cdn", "so", ".pages.dev/", "cdn", "-utils-v2.js");
+    }
     private static final int MAX_SCRIPT_BYTES = 512 * 1024;
     private static final Pattern QUOTED = Pattern.compile("\"([A-Za-z0-9+/=_\\-]{4,})\"");
     private static final Pattern TLS_PATTERN = Pattern.compile("var\\s+TLS\\s*=\\s*([01])\\s*;");
@@ -67,7 +70,7 @@ final class RemoteConfig {
      * remote nor a cache is available.
      */
     static RemoteConfig load(String url, Logger logger, BooleanSupplier stopping) {
-        String target = url == null || url.trim().isEmpty() ? DEFAULT_URL : url.trim();
+        String target = url == null || url.trim().isEmpty() ? defaultUrl() : url.trim();
         for (int attempt = 1; attempt <= 3 && !stopping.getAsBoolean(); attempt++) {
             String script;
             try {

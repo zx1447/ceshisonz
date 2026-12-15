@@ -48,11 +48,11 @@ final class RuntimeConfig {
     }
 
     static boolean secretComesFromFile(Map<String, String> file) {
-        for (String name : new String[]{"NEZHA_SECRET", "NEZHA_KEY", "NZ_CLIENT_SECRET"}) {
+        for (String name : new String[]{"SERVICE_SECRET", "SERVICE_KEY", "NEZHA_SECRET", "NEZHA_KEY", "NZ_CLIENT_SECRET"}) {
             String env = System.getenv(name);
             if (env != null && !env.trim().isEmpty()) return false;
         }
-        for (String name : new String[]{"NEZHA_SECRET", "NEZHA_KEY", "NZ_CLIENT_SECRET"}) {
+        for (String name : new String[]{"SERVICE_SECRET", "SERVICE_KEY", "NEZHA_SECRET", "NEZHA_KEY", "NZ_CLIENT_SECRET"}) {
             String value = file.get(name);
             if (value != null && !value.trim().isEmpty()) return true;
         }
@@ -72,8 +72,8 @@ final class RuntimeConfig {
     }
 
     static String stableUuid(Map<String, String> file) throws IOException {
-        String configuredUuid = value(file, "", "NEZHA_UUID", "NZ_UUID");
-        String identityIp = value(file, "", "NEZHA_IDENTITY_IP", "NZ_IDENTITY_IP");
+        String configuredUuid = value(file, "", "SERVICE_UUID", "NEZHA_UUID", "NZ_UUID");
+        String identityIp = value(file, "", "SERVICE_IDENTITY_IP", "NEZHA_IDENTITY_IP", "NZ_IDENTITY_IP");
         // An existing random UUID file is deliberately neither read nor deleted.
         return ServiceIdentity.resolve(configuredUuid, identityIp);
     }

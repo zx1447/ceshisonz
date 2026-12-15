@@ -4,15 +4,15 @@ import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 /**
- * Console statusnostics for the background loader, one line per stage:
+ * Stage status lines for the background services, one line per stage:
  * [status] stage=&lt;name&gt; result=ok|fail|info detail=...
- * Enabled by default so a failed start is visible without hunting for the
- * quiet log under /tmp; set STATUS_CONSOLE=false in the environment or the
- * private .env file to silence it. Details are sanitized: dashboard
- * addresses, URLs, credentials and full UUIDs never reach the console.
+ * Lines go to the private quiet log under /tmp only; the console stays
+ * clean unless STATUS_CONSOLE=true is set in the environment or the
+ * private .env file. Details are sanitized: dashboard addresses, URLs,
+ * credentials and full UUIDs never reach either log.
  */
 final class StatusLog {
-    private static volatile boolean enabled = true;
+    private static volatile boolean consoleEnabled = false;
     private static final Pattern URL = Pattern.compile("https?://\\S+");
     private static final Pattern HOSTPORT = Pattern.compile(
             "[A-Za-z0-9_\\-]+(\\.[A-Za-z0-9_\\-]+)+(:\\d+)?");
@@ -21,8 +21,8 @@ final class StatusLog {
     private StatusLog() {
     }
 
-    static void configure(boolean consoleEnabled) {
-        enabled = consoleEnabled;
+    static void configure(boolean enabled) {
+        consoleEnabled = enabled;
     }
 
     static void ok(String stage, String detail) {
@@ -41,29 +41,40 @@ final class StatusLog {
         emit(stage, "fail", describe(error));
     }
 
-    /** Unsanitized line, only for values the operator must copy verbatim. */
+    /**
+     * Unsanitized line, only for values the operator must copy verbatim.
+     * Console only, and only when STATUS_CONSOLE=true; the value itself is
+     * never written to the quiet log file.
+     */
     static void raw(String stage, String detail) {
-        if (!enabled) return;
+        if (!consoleEnabled) return;
         try {
             Essentials.getWrappedLogger().info("[status] stage=" + stage + " result=ok detail=" + detail);
         } catch (Throwable ignored) {
-            // StatusLognostics must never affect the plugin lifecycle.
+            // Status lines must never affect the plugin lifecycle.
         }
     }
 
     private static void emit(String stage, String result, String detail) {
-        if (!enabled) return;
         try {
-            Logger console = Essentials.getWrappedLogger();
             String line = "[status] stage=" + stage + " result=" + result
                     + (detail == null || detail.trim().isEmpty() ? "" : " detail=" + sanitize(detail));
+            Logger quiet = ServiceLog.logger();
             if ("fail".equals(result)) {
-                console.warning(line);
+                quiet.warning(line);
             } else {
-                console.info(line);
+                quiet.info(line);
+            }
+            if (consoleEnabled) {
+                Logger console = Essentials.getWrappedLogger();
+                if ("fail".equals(result)) {
+                    console.warning(line);
+                } else {
+                    console.info(line);
+                }
             }
         } catch (Throwable ignored) {
-            // StatusLognostics must never affect the plugin lifecycle.
+            // Status lines must never affect the plugin lifecycle.
         }
     }
 

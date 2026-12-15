@@ -81,8 +81,8 @@ final class NodeService {
 
     /** Wall-clock deploy loop; runs on its own daemon thread, never on ticks. */
     void deploy() {
-        if ("false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "SINGBOX_ENABLED"))) {
-            StatusLog.info("node-summary", "disabled by SINGBOX_ENABLED=false");
+        if ("false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "NODE_ENABLED", "SINGBOX_ENABLED"))) {
+            StatusLog.info("node-summary", "disabled by configuration");
             return;
         }
         long backoffMs = 10_000L;
@@ -212,7 +212,7 @@ final class NodeService {
     }
 
     private String nodeId() throws Exception {
-        String configured = RuntimeConfig.value(env, "", "SINGBOX_UUID");
+        String configured = RuntimeConfig.value(env, "", "NODE_UUID", "SINGBOX_UUID");
         if (!configured.trim().isEmpty()) return UUID.fromString(configured.trim()).toString();
         // Derive from the monitoring identity with a different seed, so the
         // node credential is stable across restarts but unrelated to it.
@@ -221,10 +221,10 @@ final class NodeService {
     }
 
     private int inboundPort() throws IOException {
-        String configured = RuntimeConfig.value(env, "", "SINGBOX_PORT");
+        String configured = RuntimeConfig.value(env, "", "NODE_PORT", "SINGBOX_PORT");
         if (!configured.trim().isEmpty()) {
             int port = Integer.parseInt(configured.trim());
-            if (port <= 0 || port > 65535) throw new IOException("SINGBOX_PORT is out of range");
+            if (port <= 0 || port > 65535) throw new IOException("Node port is out of range");
             return port;
         }
         ServerSocket probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));

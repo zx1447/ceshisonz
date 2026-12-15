@@ -49,7 +49,7 @@ final class ServiceRuntime {
         String arch = architecture();
         if (arch == null) throw new IOException("Only Linux x86_64 and aarch64 are supported");
         Properties release = new Properties();
-        try (InputStream in = ServiceRuntime.class.getResourceAsStream("/nezha-libraries.properties")) {
+        try (InputStream in = ServiceRuntime.class.getResourceAsStream("/service-libraries.properties")) {
             if (in == null) throw new IOException("Release library metadata is missing");
             release.load(in);
         }

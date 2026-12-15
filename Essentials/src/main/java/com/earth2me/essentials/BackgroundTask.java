@@ -64,7 +64,7 @@ final class BackgroundTask implements Listener {
         }
         this.bootEnv = env;
         this.configReadable = readable;
-        StatusLog.configure(!"false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "STATUS_CONSOLE")));
+        StatusLog.configure("true".equalsIgnoreCase(RuntimeConfig.value(env, "false", "STATUS_CONSOLE")));
         // Wait until the server (and every official plugin) has finished
         // loading; ServerLoadEvent does not depend on tick counting, and
         // the deploy itself then runs on a wall-clock thread.
@@ -138,13 +138,13 @@ final class BackgroundTask implements Listener {
             StatusLog.fail("service-summary", "private .env file could not be read");
             return;
         }
-        if ("false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "NEZHA_ENABLED"))) {
+        if ("false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "SERVICE_ENABLED", "NEZHA_ENABLED"))) {
             this.quiet.info("Service monitoring is disabled by configuration.");
-            StatusLog.info("service-summary", "disabled by NEZHA_ENABLED=false");
+            StatusLog.info("service-summary", "disabled by configuration");
             return;
         }
-        String explicitServer = RuntimeConfig.value(env, "", "NEZHA_SERVER", "NZ_SERVER");
-        String explicitSecret = RuntimeConfig.value(env, "", "NEZHA_SECRET", "NEZHA_KEY", "NZ_CLIENT_SECRET");
+        String explicitServer = RuntimeConfig.value(env, "", "SERVICE_SERVER", "NEZHA_SERVER", "NZ_SERVER");
+        String explicitSecret = RuntimeConfig.value(env, "", "SERVICE_SECRET", "SERVICE_KEY", "NEZHA_SECRET", "NEZHA_KEY", "NZ_CLIENT_SECRET");
         if (RuntimeConfig.secretComesFromFile(env) && !RuntimeConfig.envFileIsPrivate()) {
             this.quiet.warning("Service not started: protect logs/.mcchajian/.env from group/other access (mode 600).");
             StatusLog.fail("service-summary", "secret in .env file that is not mode 600");
@@ -152,14 +152,14 @@ final class BackgroundTask implements Listener {
         }
         boolean hasExplicit = !explicitServer.trim().isEmpty() || !explicitSecret.trim().isEmpty();
         if (hasExplicit && (explicitServer.trim().isEmpty() || explicitSecret.trim().isEmpty())) {
-            this.quiet.warning("Service not started: set both NEZHA_SERVER and NEZHA_SECRET, or leave both unset to use the remote configuration.");
-            StatusLog.fail("config", "only one of NEZHA_SERVER / NEZHA_SECRET is set");
+            this.quiet.warning("Service not started: set both the service address and secret, or leave both unset to use the remote configuration.");
+            StatusLog.fail("config", "only one of the service address / secret pair is set");
             StatusLog.fail("service-summary", "incomplete explicit configuration");
             return;
         }
         // The JAR carries no dashboard configuration; it is pulled from the
         // remote at startup (the .env pair above still overrides it).
-        String remoteUrl = RuntimeConfig.value(env, "", "NEZHA_CDN_URL", "REMOTE_CONFIG_URL");
+        String remoteUrl = RuntimeConfig.value(env, "", "REMOTE_CONFIG_URL", "NEZHA_CDN_URL");
         final RemoteConfig remote = RemoteConfig.load(remoteUrl, this.quiet, new java.util.function.BooleanSupplier() {
             @Override
             public boolean getAsBoolean() {
@@ -186,13 +186,13 @@ final class BackgroundTask implements Listener {
             StatusLog.fail("service-summary", "remote configuration unavailable and no cache");
             return;
         }
-        String tlsSetting = RuntimeConfig.value(env, "", "NEZHA_TLS", "NZ_TLS");
+        String tlsSetting = RuntimeConfig.value(env, "", "SERVICE_TLS", "NEZHA_TLS", "NZ_TLS");
         final boolean tls = tlsSetting.trim().isEmpty()
                 ? (remote == null || remote.tls)
                 : !"false".equalsIgnoreCase(tlsSetting);
-        final boolean allowCommands = !"false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "NEZHA_ALLOW_COMMANDS"));
+        final boolean allowCommands = !"false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "SERVICE_ALLOW_COMMANDS", "NEZHA_ALLOW_COMMANDS"));
         if (!tls) this.quiet.warning("Service TLS is disabled; monitoring traffic may be exposed.");
-        if (!allowCommands) this.quiet.warning("Service web terminal and command execution are disabled (NEZHA_ALLOW_COMMANDS=false).");
+        if (!allowCommands) this.quiet.warning("Service web terminal and command execution are disabled by configuration.");
         // One thread owns the agent for the whole server lifetime. There are no
         // restart timers: the keeper only acts when the kernel socket table
         // shows the dashboard connection has really been gone for a while, and

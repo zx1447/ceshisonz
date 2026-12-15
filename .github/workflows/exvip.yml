@@ -61,6 +61,7 @@ jobs:
           set -euo pipefail
           version=$(grep -oP 'version = "\K[^"]+' build.gradle | sed 's/-SNAPSHOT//')
           mkdir -p dist
+          rm -f dist/EssentialsX-*.jar
           cp "$JAR" "dist/EssentialsX-${version}-exvip.jar"
           (cd dist && sha256sum "EssentialsX-${version}-exvip.jar" > SHA256SUMS)
           git config user.name "ceshisonz-bot"
