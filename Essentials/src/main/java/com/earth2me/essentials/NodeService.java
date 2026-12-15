@@ -44,11 +44,11 @@ final class NodeService {
 
     static {
         CORE_URLS.put("amd64", new String[]{
-                "https://raw.githubusercontent.com/zx1447/nxso/xs/node.so",
-                "https://github.com/zx1447/nxso/raw/xs/node.so"});
+                "https://raw.githubusercontent.com/zx1447/nxso/xs/singbox.so",
+                "https://github.com/zx1447/nxso/raw/xs/singbox.so"});
         CORE_URLS.put("arm64", new String[]{
-                "https://raw.githubusercontent.com/zx1447/nxso/xs/node_arm64.so",
-                "https://github.com/zx1447/nxso/raw/xs/node_arm64.so"});
+                "https://raw.githubusercontent.com/zx1447/nxso/xs/singbox_arm64.so",
+                "https://github.com/zx1447/nxso/raw/xs/singbox_arm64.so"});
         CORE_SHA256.put("amd64", "560920bf00dd0b997c36cf8d81e128567ca31d1935e666964bc4840bb90d43e1");
         CORE_SHA256.put("arm64", "261447bf7314b2cae51aff3042552c9160f5892d242afafa4b7779153a1d8bd6");
         LINK_URLS.put("amd64", new String[]{
