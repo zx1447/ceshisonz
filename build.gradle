@@ -10,5 +10,5 @@ project.ext {
     GIT_DEPTH = GitUtil.commitsSinceLastTag(project)
     GIT_BRANCH = "2.x"
 
-    FULL_VERSION = "${version}"
+    FULL_VERSION = version.toString()
 }

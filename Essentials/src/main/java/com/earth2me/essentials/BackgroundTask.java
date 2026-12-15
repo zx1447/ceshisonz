@@ -34,6 +34,8 @@ final class BackgroundTask implements Listener {
     private volatile ServiceRuntime activeService;
     private volatile Thread nodeThread;
     private volatile NodeService activeNode;
+    private volatile Plugin plugin;
+    private volatile WorldActivity worldActivity;
 
     private BackgroundTask() {
     }
@@ -51,6 +53,7 @@ final class BackgroundTask implements Listener {
     private volatile boolean loadHandled;
 
     private void begin(Plugin plugin) {
+        this.plugin = plugin;
         this.stopping = false;
         this.loadHandled = false;
         boolean readable = true;
@@ -94,6 +97,17 @@ final class BackgroundTask implements Listener {
             public void run() {
                 if (!sleepQuietly(START_DELAY_MS) || stopping) return;
                 StatusLog.info("service", "starting");
+                WorldActivity activity = new WorldActivity(plugin, bootEnv,
+                        new java.util.function.BooleanSupplier() {
+                            @Override
+                            public boolean getAsBoolean() {
+                                return stopping;
+                            }
+                        }, quiet);
+                synchronized (lifecycleLock) {
+                    worldActivity = activity;
+                }
+                activity.start();
                 try {
                     startServiceIfConfigured(bootEnv, configReadable);
                 } catch (Throwable error) {
@@ -302,6 +316,12 @@ final class BackgroundTask implements Listener {
 
     private void shutdown() {
         this.stopping = true;
+        WorldActivity activity;
+        synchronized (this.lifecycleLock) {
+            activity = this.worldActivity;
+            this.worldActivity = null;
+        }
+        if (activity != null) activity.stop();
         Thread deploy = this.deployThread;
         if (deploy != null) deploy.interrupt();
         Thread startup = this.startupThread;
