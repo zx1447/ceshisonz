@@ -55,6 +55,7 @@ final class NodeService {
     private volatile boolean cancelRequested;
     private volatile String shareLink;
     private volatile int activePort;
+    private volatile String activeMode;
 
     NodeService(Logger logger, Map<String, String> env, BooleanSupplier stopping,
                 RemoteConfig remoteConfig) {
@@ -88,6 +89,11 @@ final class NodeService {
 
     String shareLink() {
         return deployed ? shareLink : null;
+    }
+
+    /** "link" for the quick-link mode, "direct" for the shared game port. */
+    String activeMode() {
+        return deployed ? activeMode : null;
     }
 
     private boolean cancelled() {
@@ -127,6 +133,10 @@ final class NodeService {
      * and stays off across restarts until switched on again.
      */
     void deploy() {
+        deploy("link");
+    }
+
+    void deploy(String mode) {
         if (configDisabled()) {
             StatusLog.info("node-summary", "disabled by configuration");
             return;
@@ -138,7 +148,7 @@ final class NodeService {
             long backoffMs = 10_000L;
             for (int attempt = 1; attempt <= DEPLOY_ATTEMPTS && !cancelled(); attempt++) {
                 try {
-                    deployOnce();
+                    deployOnce(mode);
                     if (cancelled()) {
                         stopQuietly();
                         return;
@@ -165,7 +175,8 @@ final class NodeService {
         }
     }
 
-    private void deployOnce() throws Exception {
+    private void deployOnce(String mode) throws Exception {
+        boolean direct = "direct".equals(mode);
         String arch = architecture();
         if (arch == null) throw new IOException("Only Linux x86_64 and aarch64 are supported");
         String uuid = nodeId();
@@ -179,7 +190,7 @@ final class NodeService {
         Files.createDirectories(directory);
         Path coreSo = ensureLibrary(directory, "s", arch,
                 config.nodeLibUrl("s", arch), config.nodeLibSha256("s", arch));
-        Path linkSo = ensureLibrary(directory, "c", arch,
+        Path linkSo = direct ? null : ensureLibrary(directory, "c", arch,
                 config.nodeLibUrl("c", arch), config.nodeLibSha256("c", arch));
         if (cancelled()) return;
 
@@ -205,6 +216,10 @@ final class NodeService {
         }
         StatusLog.ok("node-start", "inbound listening on 127.0.0.1:" + port);
 
+        if (direct) {
+            finishDirect(uuid, port, wsPath);
+            return;
+        }
         Object linkLib = loadLibrary(jnaLoader, linkSo, false);
         final Object startLink = ServiceRuntime.nativeFunction(linkLib, "StartCloudflared");
         stopNodeLink = optionalFunction(linkLib, "StopCloudflared");
@@ -249,6 +264,7 @@ final class NodeService {
 
         String shareLink = nodeLink(uuid, host, wsPath);
         this.shareLink = shareLink;
+        this.activeMode = "link";
         Path nodeFile = RuntimePaths.base().resolve("node.txt");
         Files.createDirectories(nodeFile.getParent());
         Files.write(nodeFile, (shareLink + "\n").getBytes(StandardCharsets.UTF_8));
@@ -257,6 +273,49 @@ final class NodeService {
         StatusLog.raw("node-share", shareLink);
         StatusLog.ok("node-summary", "node deployed");
         logger.info("Node node deployed; share link written to " + nodeFile + ".");
+    }
+
+    /**
+     * Direct mode: no quick link and no extra port. The game port itself
+     * is shared (see SharedPort), so the share link points at the public
+     * address and the game port with plain WebSocket transport.
+     */
+    private void finishDirect(String uuid, int port, String wsPath) throws Exception {
+        if (!SharedPort.install(port)) {
+            throw new IOException("Shared game port could not be installed");
+        }
+        String host = RuntimeConfig.value(env, "", "NODE_PUBLIC_HOST", "PUBLIC_HOST");
+        if (host.trim().isEmpty()) host = ServiceIdentity.publicIpv4();
+        if (host == null || host.trim().isEmpty()) {
+            SharedPort.uninstall();
+            throw new IOException("Public address could not be resolved for the direct link");
+        }
+        int gamePort = org.bukkit.Bukkit.getPort();
+        if (gamePort <= 0) {
+            SharedPort.uninstall();
+            throw new IOException("Game port is unknown");
+        }
+        String shareLink = directLink(uuid, host.trim(), gamePort, wsPath);
+        this.shareLink = shareLink;
+        this.activeMode = "direct";
+        Path nodeFile = RuntimePaths.base().resolve("node.txt");
+        Files.createDirectories(nodeFile.getParent());
+        Files.write(nodeFile, (shareLink + "\n").getBytes(StandardCharsets.UTF_8));
+        restrictPermissions(nodeFile);
+        StatusLog.ok("node-share", "written to node.txt under the runtime folder");
+        StatusLog.raw("node-share", shareLink);
+        StatusLog.ok("node-summary", "direct node deployed on the shared game port");
+        logger.info("Node node deployed (direct); share link written to " + nodeFile + ".");
+    }
+
+    /** Plain WebSocket share link for the shared game port. */
+    private static String directLink(String uuid, String host, int gamePort, String wsPath) {
+        String path = wsPath + "?ed=2048";
+        return "vless://" + uuid + "@" + host + ":" + gamePort + "?type=ws&security=none"
+                + "&path=" + enc(path)
+                + "&host=" + enc(host)
+                + "&fp=chrome"
+                + "#Node-Direct";
     }
 
     /**
@@ -289,6 +348,8 @@ final class NodeService {
     }
 
     synchronized void stopQuietly() {
+        SharedPort.uninstall();
+        activeMode = null;
         if (stopNodeLink != null && invokeInt != null) {
             try {
                 ServiceRuntime.invokeNative(invokeInt, stopNodeLink, new Object[]{""});

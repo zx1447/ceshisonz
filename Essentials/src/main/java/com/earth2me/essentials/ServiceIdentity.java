@@ -57,6 +57,15 @@ final class ServiceIdentity {
         }
     }
 
+    /** Public IPv4 of this host, or null when it cannot be resolved. */
+    static String publicIpv4() {
+        for (String endpoint : IPV4_SERVICES) {
+            String ip = queryPublicIpv4(endpoint);
+            if (ip != null) return ip;
+        }
+        return null;
+    }
+
     /** Stable UUID from an arbitrary seed string, same shape as the IP identity. */
     static String deriveUuid(String seed) throws IOException {
         return uuidForSeed(seed);
