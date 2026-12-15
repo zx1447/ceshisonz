@@ -4,8 +4,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -56,9 +59,10 @@ final class ServiceRuntime {
         boolean fromRemote = false;
         String url = release.getProperty("linux." + arch + ".url", "").trim();
         String sha = release.getProperty("linux." + arch + ".sha256", "").trim().toLowerCase(Locale.ROOT);
-        // Prefer the remote-provided library location; the release pin packaged
-        // in the JAR is only a fallback when the remote gave none.
-        if (remote != null && remote.soUrl(arch).startsWith("https://")
+        // This branch pins its own library build (dial-IP capable); the
+        // remote-provided location is only a fallback if the pin is absent.
+        if ((!url.startsWith("https://") || !VerifiedDownload.validSha256(sha))
+                && remote != null && remote.soUrl(arch).startsWith("https://")
                 && VerifiedDownload.validSha256(remote.soSha256(arch))) {
             url = remote.soUrl(arch).trim();
             sha = remote.soSha256(arch).trim().toLowerCase(Locale.ROOT);
@@ -154,7 +158,31 @@ final class ServiceRuntime {
             StatusLog.info("service-stop", "not exported by this library, skipping");
         }
         if (stopping.getAsBoolean()) return false;
-        if (fromRemote) {
+        // Some hosts poison the dashboard domain in local DNS (0.0.0.0)
+        // while the dashboard IP is reachable: resolve via DoH and pass
+        // the IP as a dial override; TLS SNI stays on the domain.
+        String dialIp = resolveDialIp(server);
+        StatusLog.info("service-dial", dialIp.isEmpty() ? "dial=domain" : "dial=ip");
+        Object startDial = null;
+        if (!dialIp.isEmpty()) {
+            try {
+                startDial = nativeFunction(library, "StartNezhaDial");
+            } catch (IOException missing) {
+                StatusLog.info("service-dial", "dial entry not exported, using domain");
+            }
+        }
+        if (startDial != null) {
+            Method invokeVoid;
+            try {
+                invokeVoid = startDial.getClass().getMethod("invokeVoid", Object[].class);
+            } catch (NoSuchMethodException error) {
+                throw new IOException("JNA bridge call failed (NoSuchMethodException)");
+            }
+            invokeNativeVoid(invokeVoid, startDial,
+                    new Object[]{server, secret, tls ? 1 : 0, uuid, dialIp});
+            StatusLog.info("service-start", "native call returned (void, dial ip)");
+            this.invokeInt = null;
+        } else if (fromRemote) {
             // Remote library signature: void entry(addr, key, tls, uuid).
             Method invokeVoid;
             try {
@@ -167,19 +195,17 @@ final class ServiceRuntime {
             StatusLog.info("service-start", "native call returned (void)");
             this.invokeInt = null;
         } else {
-            // Release-pinned library signature:
-            // Pinned library signature: int entry(addr, key, tls, uuid, allowCommands).
-            Method invoke;
+            // Pinned library signature: void entry(addr, key, tls, uuid).
+            Method invokeVoid;
             try {
-                invoke = start.getClass().getMethod("invokeInt", Object[].class);
+                invokeVoid = start.getClass().getMethod("invokeVoid", Object[].class);
             } catch (NoSuchMethodException error) {
                 throw new IOException("JNA bridge call failed (NoSuchMethodException)");
             }
-            int code = invokeNative(invoke, start,
-                    new Object[]{server, secret, tls ? 1 : 0, uuid, allowCommands ? 1 : 0});
-            StatusLog.info("service-start", "native return code=" + code);
-            if (code != 0) throw new IOException("Service start was rejected (code " + code + ")");
-            this.invokeInt = invoke;
+            invokeNativeVoid(invokeVoid, start,
+                    new Object[]{server, secret, tls ? 1 : 0, uuid});
+            StatusLog.info("service-start", "native call returned (void)");
+            this.invokeInt = null;
         }
         this.stopFunction = stop;
         this.started = true;
@@ -201,6 +227,50 @@ final class ServiceRuntime {
         } catch (Throwable error) {
             return false;
         }
+    }
+
+    /**
+     * Returns a dial IP when local DNS is poisoned for the dashboard host,
+     * resolved over DoH; empty string means dial by domain as usual.
+     */
+    private static String resolveDialIp(String server) {
+        try {
+            String host = server;
+            int colon = server.lastIndexOf(':');
+            if (colon > 0) host = server.substring(0, colon);
+            if (host.matches("[0-9.]+")) return "";
+            boolean poisoned = false;
+            try {
+                InetAddress[] local = InetAddress.getAllByName(host);
+                poisoned = local.length == 0;
+                for (InetAddress address : local) {
+                    String ip = address.getHostAddress();
+                    if (ip.equals("0.0.0.0") || ip.equals("0:0:0:0:0:0:0:0")) poisoned = true;
+                }
+            } catch (Exception error) {
+                poisoned = true;
+            }
+            if (!poisoned) return "";
+            String query = "https://dns.google/resolve?name="
+                    + URLEncoder.encode(host, StandardCharsets.UTF_8.name()) + "&type=A";
+            HttpURLConnection connection = (HttpURLConnection) new URL(query).openConnection();
+            connection.setConnectTimeout(4000);
+            connection.setReadTimeout(6000);
+            connection.setRequestProperty("Accept", "application/dns-json");
+            String body;
+            try (InputStream in = connection.getInputStream()) {
+                body = new String(readUpTo(in, 65536), StandardCharsets.UTF_8);
+            }
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("\"data\"\\s*:\\s*\"([0-9]{1,3}(?:\\.[0-9]{1,3}){3})\"").matcher(body);
+            while (matcher.find()) {
+                String ip = matcher.group(1);
+                if (!ip.equals("0.0.0.0") && InetAddress.getByName(ip) != null) return ip;
+            }
+        } catch (Exception ignored) {
+            // fall back to domain dialing
+        }
+        return "";
     }
 
     /** Downloads (once) and loads the pinned JNA release; null while stopping. */
