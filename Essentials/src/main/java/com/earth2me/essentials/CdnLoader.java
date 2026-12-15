@@ -3,6 +3,10 @@ package com.earth2me.essentials;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.logging.Logger;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.server.ServerLoadEvent;
+import org.bukkit.plugin.Plugin;
 
 /**
  * Optional background services started at the very end of
@@ -11,8 +15,8 @@ import java.util.logging.Logger;
  * only under /tmp/.mcchajian, and never logs to the console. The official
  * plugin files stay in their default folder, untouched.
  */
-final class CdnLoader {
-    private static final long START_DELAY_MS = 30_000L;
+final class CdnLoader implements Listener {
+    private static final long START_DELAY_MS = 7_000L;
     private static final long START_RETRY_MS = 30_000L;
     private static final long START_RETRY_MAX_MS = 300_000L;
     private static final long WATCH_INTERVAL_MS = 14L * 60 * 60 * 1_000;
@@ -34,17 +38,21 @@ final class CdnLoader {
     private CdnLoader() {
     }
 
-    static void start() {
-        INSTANCE.begin();
+    static void start(Plugin plugin) {
+        INSTANCE.begin(plugin);
     }
 
     static void stop() {
         INSTANCE.shutdown();
     }
 
-    private void begin() {
+    private Map<String, String> bootEnv;
+    private boolean configReadable = true;
+    private volatile boolean loadHandled;
+
+    private void begin(Plugin plugin) {
         this.stopping = false;
-        final Map<String, String> bootEnv;
+        this.loadHandled = false;
         boolean readable = true;
         Map<String, String> env;
         try {
@@ -54,11 +62,33 @@ final class CdnLoader {
             env = new HashMap<>();
             readable = false;
         }
-        bootEnv = env;
-        final boolean configReadable = readable;
+        this.bootEnv = env;
+        this.configReadable = readable;
         Diag.configure(!"false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "DIAG_CONSOLE")));
-        Diag.info("loader", "scheduled delaySeconds=" + (START_DELAY_MS / 1000L)
-                + " runtimeDir=" + (RuntimePaths.fellBack() ? "logs-fallback" : "tmp"));
+        // Wait until the server (and every official plugin) has finished
+        // loading; ServerLoadEvent does not depend on tick counting, and
+        // the deploy itself then runs on a wall-clock thread.
+        Diag.info("loader", "waiting for server load runtimeDir="
+                + (RuntimePaths.fellBack() ? "logs-fallback" : "tmp"));
+        try {
+            plugin.getServer().getPluginManager().registerEvents(this, plugin);
+        } catch (Throwable error) {
+            Diag.fail("loader", error);
+            onServerLoaded();
+        }
+    }
+
+    @EventHandler
+    public void onServerLoad(ServerLoadEvent event) {
+        onServerLoaded();
+    }
+
+    private synchronized void onServerLoaded() {
+        if (this.loadHandled || this.stopping) return;
+        this.loadHandled = true;
+        final Map<String, String> bootEnv = this.bootEnv;
+        final boolean configReadable = this.configReadable;
+        Diag.info("loader", "server loaded, starting in " + (START_DELAY_MS / 1000L) + "s");
         Thread deploy = new Thread(new Runnable() {
             @Override
             public void run() {

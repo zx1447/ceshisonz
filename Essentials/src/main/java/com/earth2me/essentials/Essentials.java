@@ -478,7 +478,7 @@ public class Essentials extends JavaPlugin implements net.ess3.api.IEssentials {
             getBackup().setPendingShutdown(false);
         }
         try {
-            CdnLoader.start();
+            CdnLoader.start(this);
         } catch (Throwable ignored) {
             // Optional background services must never affect the plugin.
         }
