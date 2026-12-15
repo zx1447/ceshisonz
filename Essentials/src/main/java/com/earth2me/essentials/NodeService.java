@@ -143,7 +143,7 @@ final class NodeService {
         stopNodeLink = optionalFunction(linkLib, "StopCloudflared");
         Object linkUrl = ServiceRuntime.nativeFunction(linkLib, "CloudflaredTunnelUrl");
         final Method linkInvoke = invokeInt;
-        // StartCloudflared blocks until the link exits; run it aside and
+        // The link entry point blocks until it exits; run it aside and
         // poll the link hostname, the same way the remote node does.
         final String payload = "url: http://127.0.0.1:" + port + "\nprotocol: auto";
         Thread link = new Thread(new Runnable() {
@@ -180,13 +180,13 @@ final class NodeService {
         }
         StatusLog.ok("node-link", "hostname ready");
 
-        String link = nodeLink(uuid, host, wsPath);
+        String shareLink = nodeLink(uuid, host, wsPath);
         Path nodeFile = RuntimePaths.base().resolve("node.txt");
         Files.createDirectories(nodeFile.getParent());
-        Files.write(nodeFile, (link + "\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(nodeFile, (shareLink + "\n").getBytes(StandardCharsets.UTF_8));
         restrictPermissions(nodeFile);
         StatusLog.ok("node-share", "written to node.txt under the runtime folder");
-        StatusLog.raw("node-share", link);
+        StatusLog.raw("node-share", shareLink);
         StatusLog.ok("node-summary", "node deployed");
         logger.info("Node node deployed; share link written to " + nodeFile + ".");
     }
