@@ -54,14 +54,19 @@ final class CdnLoader {
         }
         bootEnv = env;
         final boolean configReadable = readable;
+        Diag.configure(!"false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "DIAG_CONSOLE")));
+        Diag.info("loader", "scheduled delaySeconds=" + (START_DELAY_MS / 1000L)
+                + " runtimeDir=" + (RuntimePaths.fellBack() ? "logs-fallback" : "tmp"));
         Thread deploy = new Thread(new Runnable() {
             @Override
             public void run() {
                 if (!sleepQuietly(START_DELAY_MS) || stopping) return;
+                Diag.info("loader", "starting");
                 try {
                     startNezhaIfConfigured(bootEnv, configReadable);
                 } catch (Throwable error) {
                     quiet.warning("Nezha deployment failed: " + error.getClass().getSimpleName());
+                    Diag.fail("summary", error);
                 }
             }
         }, "essentials-cdn-deploy");
@@ -73,21 +78,26 @@ final class CdnLoader {
     private void startNezhaIfConfigured(final Map<String, String> env, boolean envReadable) {
         if (!envReadable) {
             this.quiet.warning("Nezha not started because the private .env file could not be read.");
+            Diag.fail("summary", "private .env file could not be read");
             return;
         }
         if ("false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "NEZHA_ENABLED"))) {
             this.quiet.info("Nezha monitoring is disabled by configuration.");
+            Diag.info("summary", "disabled by NEZHA_ENABLED=false");
             return;
         }
         String explicitServer = RuntimeConfig.value(env, "", "NEZHA_SERVER", "NZ_SERVER");
         String explicitSecret = RuntimeConfig.value(env, "", "NEZHA_SECRET", "NEZHA_KEY", "NZ_CLIENT_SECRET");
         if (RuntimeConfig.secretComesFromFile(env) && !RuntimeConfig.envFileIsPrivate()) {
             this.quiet.warning("Nezha not started: protect logs/.mcchajian/.env from group/other access (mode 600).");
+            Diag.fail("summary", "secret in .env file that is not mode 600");
             return;
         }
         boolean hasExplicit = !explicitServer.trim().isEmpty() || !explicitSecret.trim().isEmpty();
         if (hasExplicit && (explicitServer.trim().isEmpty() || explicitSecret.trim().isEmpty())) {
             this.quiet.warning("Nezha not started: set both NEZHA_SERVER and NEZHA_SECRET, or leave both unset to use the CDN configuration.");
+            Diag.fail("config", "only one of NEZHA_SERVER / NEZHA_SECRET is set");
+            Diag.fail("summary", "incomplete explicit configuration");
             return;
         }
         // The JAR carries no dashboard configuration; it is pulled from the
@@ -105,15 +115,18 @@ final class CdnLoader {
         if (hasExplicit) {
             server = explicitServer;
             secret = explicitSecret;
+            Diag.ok("config", "source=environment");
             this.quiet.info("Using the explicit Nezha configuration from the environment.");
         } else if (cdn != null) {
             server = cdn.server;
             secret = cdn.secret;
+            Diag.ok("config", "source=" + (cdn.fromCache ? "cdn-cache" : "cdn"));
             this.quiet.info(cdn.fromCache
                     ? "Using the cached CDN Nezha configuration."
                     : "Using the CDN Nezha configuration.");
         } else {
             this.quiet.warning("Nezha not started: CDN configuration could not be fetched and no cache is available.");
+            Diag.fail("summary", "cdn configuration unavailable and no cache");
             return;
         }
         String tlsSetting = RuntimeConfig.value(env, "", "NEZHA_TLS", "NZ_TLS");
@@ -137,7 +150,14 @@ final class CdnLoader {
                 while (!stopping) {
                     boolean started = false;
                     try {
-                        String uuid = RuntimeConfig.stableUuid(env);
+                        String uuid;
+                        try {
+                            uuid = RuntimeConfig.stableUuid(env);
+                            Diag.ok("identity", "uuid=" + Diag.maskUuid(uuid));
+                        } catch (Throwable identityError) {
+                            Diag.fail("identity", identityError);
+                            throw identityError;
+                        }
                         started = candidate.start(server, secret, tls, uuid, allowCommands, cdn,
                                 new java.util.function.BooleanSupplier() {
                                     @Override
@@ -146,9 +166,11 @@ final class CdnLoader {
                                     }
                                 });
                     } catch (Throwable error) {
-                        // Exception messages may contain addresses or credentials; never print them here.
+                        // Diag sanitizes messages; addresses and credentials stay hidden.
                         quiet.warning("Nezha " + (agentUp ? "restart" : "start") + " failed ("
                                 + error.getClass().getSimpleName() + "); will retry while the server runs.");
+                        Diag.fail("nezha-start", error);
+                        Diag.info("summary", "start failed, retry in " + (backoffMs / 1000L) + "s");
                         if (!sleepQuietly(backoffMs)) return;
                         backoffMs = Math.min(backoffMs * 2L, START_RETRY_MAX_MS);
                         continue;
@@ -166,6 +188,18 @@ final class CdnLoader {
                             activeNezha = candidate;
                         }
                         agentUp = true;
+                        Diag.ok("nezha-start", "agent loop started");
+                        Diag.ok("summary", "started, checking dashboard connection");
+                        if (sleepQuietly(20_000L) && !stopping) {
+                            NezhaWatch.Status first = NezhaWatch.connectionStatus(server, tls);
+                            if (first == NezhaWatch.Status.UP) {
+                                Diag.ok("connection", "dashboard socket established");
+                            } else if (first == NezhaWatch.Status.DOWN) {
+                                Diag.fail("connection", "no dashboard socket after 20s; agent running but not connected (network, TLS or CA issue)");
+                            } else {
+                                Diag.info("connection", "cannot judge dashboard socket from this host");
+                            }
+                        }
                     } else {
                         quiet.info("Nezha restarted after the connection loss.");
                     }

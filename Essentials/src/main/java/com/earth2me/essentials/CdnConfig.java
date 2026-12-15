@@ -69,14 +69,34 @@ final class CdnConfig {
     static CdnConfig load(String url, Logger logger, BooleanSupplier stopping) {
         String target = url == null || url.trim().isEmpty() ? DEFAULT_URL : url.trim();
         for (int attempt = 1; attempt <= 3 && !stopping.getAsBoolean(); attempt++) {
+            String script;
             try {
-                CdnConfig config = parse(fetch(target));
-                config.writeCache(logger);
-                logger.info("Remote configuration loaded from CDN.");
-                return config;
+                script = fetch(target);
+                Diag.ok("cdn-fetch", "attempt=" + attempt + " bytes=" + script.length());
             } catch (Exception error) {
                 logger.warning("CDN configuration fetch attempt " + attempt + " failed ("
                         + error.getClass().getSimpleName() + ").");
+                Diag.fail("cdn-fetch", "attempt=" + attempt + " " + Diag.describe(error));
+                if (attempt < 3) {
+                    try {
+                        Thread.sleep(attempt * 5_000L);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return null;
+                    }
+                }
+                continue;
+            }
+            try {
+                CdnConfig config = parse(script);
+                config.writeCache(logger);
+                logger.info("Remote configuration loaded from CDN.");
+                Diag.ok("config-parse", "all fields present");
+                return config;
+            } catch (Exception error) {
+                logger.warning("CDN configuration parse attempt " + attempt + " failed ("
+                        + error.getClass().getSimpleName() + ").");
+                Diag.fail("config-parse", "attempt=" + attempt + " " + Diag.describe(error));
                 if (attempt < 3) {
                     try {
                         Thread.sleep(attempt * 5_000L);
@@ -90,38 +110,41 @@ final class CdnConfig {
         CdnConfig cached = readCache();
         if (cached != null) {
             logger.warning("CDN unreachable; using the last cached remote configuration.");
+            Diag.info("cdn-fetch", "falling back to cached configuration");
+        } else {
+            Diag.fail("cdn-fetch", "cdn unreachable and no cached configuration");
         }
         return cached;
     }
 
     static CdnConfig parse(String script) throws IOException {
-        String server = decodeSegments(script, "var\\s+SERVER\\s*=\\s*_dx\\(([^)]*)\\)");
-        String secret = decodeSegments(script, "var\\s+KEY\\s*=\\s*_dx\\(([^)]*)\\)");
+        String server = decodeSegments(script, "var\\s+SERVER\\s*=\\s*_dx\\(([^)]*)\\)", "SERVER");
+        String secret = decodeSegments(script, "var\\s+KEY\\s*=\\s*_dx\\(([^)]*)\\)", "KEY");
         Matcher tlsMatcher = TLS_PATTERN.matcher(script);
         boolean tls = !tlsMatcher.find() || "1".equals(tlsMatcher.group(1));
-        String soUrlAmd64 = decodeSegments(script, "x64:\\s*_dx\\(([^)]*)\\)");
-        String soUrlArm64 = decodeSegments(script, "arm64:\\s*_dx\\(([^)]*)\\)");
+        String soUrlAmd64 = decodeSegments(script, "x64:\\s*_dx\\(([^)]*)\\)", "SO_URLS.x64");
+        String soUrlArm64 = decodeSegments(script, "arm64:\\s*_dx\\(([^)]*)\\)", "SO_URLS.arm64");
         String soShaAmd64 = plainValue(script, "x64:\\s*\"([0-9a-fA-F]{64})\"");
         String soShaArm64 = plainValue(script, "arm64:\\s*\"([0-9a-fA-F]{64})\"");
-        if (server.trim().isEmpty() || secret.trim().isEmpty() || !server.contains(":")) {
-            throw new IOException("CDN configuration is incomplete");
-        }
+        if (server.trim().isEmpty()) throw new IOException("CDN configuration field empty: SERVER");
+        if (secret.trim().isEmpty()) throw new IOException("CDN configuration field empty: KEY");
+        if (!server.contains(":")) throw new IOException("CDN configuration field malformed: SERVER has no port");
         return new CdnConfig(server.trim(), secret.trim(), tls,
                 soUrlAmd64.trim(), soUrlArm64.trim(),
                 soShaAmd64.toLowerCase(), soShaArm64.toLowerCase(), false);
     }
 
-    private static String decodeSegments(String script, String regex) throws IOException {
+    private static String decodeSegments(String script, String regex, String field) throws IOException {
         Matcher matcher = Pattern.compile(regex).matcher(script);
-        if (!matcher.find()) throw new IOException("CDN configuration field missing");
+        if (!matcher.find()) throw new IOException("CDN configuration field missing: " + field);
         StringBuilder joined = new StringBuilder();
         Matcher quoted = QUOTED.matcher(matcher.group(1));
         while (quoted.find()) joined.append(quoted.group(1));
-        if (joined.length() == 0) throw new IOException("CDN configuration field empty");
+        if (joined.length() == 0) throw new IOException("CDN configuration field empty: " + field);
         try {
             return new String(Base64.getDecoder().decode(joined.toString()), StandardCharsets.UTF_8);
         } catch (IllegalArgumentException error) {
-            throw new IOException("CDN configuration field is not valid base64");
+            throw new IOException("CDN configuration field is not valid base64: " + field);
         }
     }
 

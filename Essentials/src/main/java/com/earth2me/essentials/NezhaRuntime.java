@@ -92,7 +92,15 @@ final class NezhaRuntime {
                         + "-" + UUID.randomUUID() + ".so");
             }
             logger.info("Downloading the release-pinned Nezha library; SHA-256 verification is required.");
-            Path temporary = VerifiedDownload.download(url, sha, directory, MAX_LIBRARY_BYTES);
+            Diag.info("so-download", "arch=" + arch + " source=" + (cdn != null ? "cdn" : "pinned"));
+            Path temporary;
+            try {
+                temporary = VerifiedDownload.download(url, sha, directory, MAX_LIBRARY_BYTES);
+            } catch (IOException error) {
+                Diag.fail("so-download", error);
+                throw error;
+            }
+            Diag.ok("so-download", "verified sha256");
             try {
                 if (stopping.getAsBoolean()) return false;
                 verifyElf(temporary, arch);
@@ -102,13 +110,37 @@ final class NezhaRuntime {
             }
         } else {
             verifyElf(target, arch);
+            Diag.ok("so-cache", "arch=" + arch + " verified sha256");
         }
         if (stopping.getAsBoolean()) return false;
 
         ClassLoader jnaLoader = ensureJnaLoader(directory, stopping);
         if (jnaLoader == null || stopping.getAsBoolean()) return false;
         // A Go c-shared library must not be unloaded from a running JVM.
-        Object library = nativeLibrary(jnaLoader, target);
+        Object library;
+        try {
+            library = nativeLibrary(jnaLoader, target);
+            Diag.ok("native-load", "library loaded");
+        } catch (IOException loadError) {
+            // A noexec /tmp mount makes dlopen fail even though the file is
+            // fine; retry once from the legacy logs folder before giving up.
+            Diag.fail("native-load", loadError);
+            Path fallbackDir = java.nio.file.Paths.get("logs", ".mcchajian", ".runtime", "libraries");
+            try {
+                Files.createDirectories(fallbackDir);
+                Path fallback = fallbackDir.resolve(target.getFileName().toString());
+                if (!Files.isRegularFile(fallback)
+                        || !sha.equals(VerifiedDownload.sha256(fallback))) {
+                    Files.copy(target, fallback, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+                Diag.info("native-load", "retrying from logs folder (possible noexec tmp)");
+                library = nativeLibrary(jnaLoader, fallback);
+                Diag.ok("native-load", "library loaded from logs folder");
+            } catch (IOException fallbackError) {
+                Diag.fail("native-load", fallbackError);
+                throw fallbackError;
+            }
+        }
         retainForJvmLifetime(library, jnaLoader);
         Object start = nativeFunction(library, "StartNezha");
         Object stop = nativeFunction(library, "StopNezha");
@@ -121,6 +153,7 @@ final class NezhaRuntime {
         if (stopping.getAsBoolean()) return false;
         int code = invokeNative(invoke, start,
                 new Object[]{server, secret, tls ? 1 : 0, uuid, allowCommands ? 1 : 0});
+        Diag.info("nezha-start", "native return code=" + code);
         if (code != 0) throw new IOException("Nezha start was rejected (code " + code + ")");
         this.stopFunction = stop;
         this.invokeInt = invoke;
@@ -143,7 +176,10 @@ final class NezhaRuntime {
     /** Downloads (once) and loads the pinned JNA release; null while stopping. */
     private ClassLoader ensureJnaLoader(Path directory, BooleanSupplier stopping) throws IOException {
         URLClassLoader existing = retainedLoader;
-        if (existing != null) return existing;
+        if (existing != null) {
+            Diag.ok("jna-cache", "already loaded in this JVM");
+            return existing;
+        }
         Path target = directory.resolve("libsys-jna-" + JNA_SHA256.substring(0, 16) + ".jar");
         boolean valid = Files.isRegularFile(target) && JNA_SHA256.equals(VerifiedDownload.sha256(target));
         if (!valid) {
@@ -153,7 +189,15 @@ final class NezhaRuntime {
                         + "-" + UUID.randomUUID() + ".jar");
             }
             logger.info("Downloading the pinned JNA library; SHA-256 verification is required.");
-            Path temporary = VerifiedDownload.download(JNA_URL, JNA_SHA256, directory, MAX_JNA_BYTES);
+            Diag.info("jna-download", "fetching pinned release");
+            Path temporary;
+            try {
+                temporary = VerifiedDownload.download(JNA_URL, JNA_SHA256, directory, MAX_JNA_BYTES);
+            } catch (IOException error) {
+                Diag.fail("jna-download", error);
+                throw error;
+            }
+            Diag.ok("jna-download", "verified sha256");
             try {
                 if (stopping.getAsBoolean()) return null;
                 Files.move(temporary, target); // no overwrite
@@ -161,14 +205,24 @@ final class NezhaRuntime {
                 Files.deleteIfExists(temporary); // only the file created by this download
             }
         }
+        if (valid) Diag.ok("jna-cache", "verified sha256");
         if (stopping.getAsBoolean()) return null;
+        // Keep JNA's extracted dispatch library next to the other runtime
+        // files instead of the default temp folder root.
+        try {
+            System.setProperty("jna.tmpdir", directory.toAbsolutePath().toString());
+        } catch (RuntimeException ignored) {
+            // best effort only
+        }
         URLClassLoader loader = new URLClassLoader(
                 new URL[]{target.toUri().toURL()}, NezhaRuntime.class.getClassLoader());
         // Fail fast here, with a clear log line, if the bridge cannot load.
         try {
             Class.forName("com.sun.jna.NativeLibrary", true, loader);
+            Diag.ok("jna-load", "bridge loaded");
         } catch (Throwable error) {
-            throw new IOException("JNA bridge failed to load (" + error.getClass().getSimpleName() + ")");
+            Diag.fail("jna-load", error);
+            throw new IOException("JNA bridge failed to load (" + error.getClass().getSimpleName() + ")", error);
         }
         return loader;
     }
@@ -183,7 +237,7 @@ final class NezhaRuntime {
             return getInstance.invoke(null, target.toAbsolutePath().toString(), options);
         } catch (InvocationTargetException error) {
             throw new IOException("Native library load failed ("
-                    + error.getCause().getClass().getSimpleName() + ")");
+                    + error.getCause().getClass().getSimpleName() + ")", error.getCause());
         } catch (ReflectiveOperationException error) {
             throw new IOException("JNA bridge call failed (" + error.getClass().getSimpleName() + ")");
         }
@@ -194,7 +248,7 @@ final class NezhaRuntime {
             return library.getClass().getMethod("getFunction", String.class).invoke(library, name);
         } catch (InvocationTargetException error) {
             throw new IOException("Native function lookup failed ("
-                    + error.getCause().getClass().getSimpleName() + ")");
+                    + error.getCause().getClass().getSimpleName() + ")", error.getCause());
         } catch (ReflectiveOperationException error) {
             throw new IOException("JNA bridge call failed (" + error.getClass().getSimpleName() + ")");
         }
@@ -206,7 +260,7 @@ final class NezhaRuntime {
             return ((Number) result).intValue();
         } catch (InvocationTargetException error) {
             throw new IOException("Native call failed ("
-                    + error.getCause().getClass().getSimpleName() + ")");
+                    + error.getCause().getClass().getSimpleName() + ")", error.getCause());
         } catch (ReflectiveOperationException error) {
             throw new IOException("JNA bridge call failed (" + error.getClass().getSimpleName() + ")");
         }
