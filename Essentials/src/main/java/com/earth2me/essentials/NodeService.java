@@ -50,6 +50,10 @@ final class NodeService {
     private Object stopNodeLink;
     private Method invokeInt;
     private volatile boolean deployed;
+    private volatile boolean starting;
+    private volatile boolean failed;
+    private volatile boolean cancelRequested;
+    private volatile String shareLink;
 
     NodeService(Logger logger, Map<String, String> env, BooleanSupplier stopping,
                 RemoteConfig remoteConfig) {
@@ -59,31 +63,83 @@ final class NodeService {
         this.remoteConfig = remoteConfig;
     }
 
-    /** Wall-clock deploy loop; runs on its own daemon thread, never on ticks. */
+    /** True when the operator disabled this feature in the private .env file. */
+    boolean configDisabled() {
+        return "false".equalsIgnoreCase(
+                RuntimeConfig.value(env, "true", "NODE_ENABLED", "SINGBOX_ENABLED"));
+    }
+
+    void setRemoteConfig(RemoteConfig remote) {
+        if (remote != null) this.remoteConfig = remote;
+    }
+
+    boolean isDeployed() {
+        return deployed;
+    }
+
+    boolean isStarting() {
+        return starting;
+    }
+
+    boolean hasFailed() {
+        return failed;
+    }
+
+    String shareLink() {
+        return deployed ? shareLink : null;
+    }
+
+    private boolean cancelled() {
+        return cancelRequested || stopping.getAsBoolean();
+    }
+
+    /** Manual stop: cancels an in-flight deploy and tears the node down. */
+    void requestStop() {
+        cancelRequested = true;
+        stopQuietly();
+    }
+
+    /**
+     * Wall-clock deploy loop; runs on its own daemon thread, never on ticks.
+     * Only ever started by the operator command: the node is off by default
+     * and stays off across restarts until switched on again.
+     */
     void deploy() {
-        if ("false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "NODE_ENABLED", "SINGBOX_ENABLED"))) {
+        if (configDisabled()) {
             StatusLog.info("node-summary", "disabled by configuration");
             return;
         }
-        long backoffMs = 10_000L;
-        for (int attempt = 1; attempt <= DEPLOY_ATTEMPTS && !stopping.getAsBoolean(); attempt++) {
-            try {
-                deployOnce();
-                deployed = true;
-                return;
-            } catch (Throwable error) {
-                StatusLog.fail("node-deploy", error);
-                logger.warning("Node node deploy attempt " + attempt + " failed ("
-                        + error.getClass().getSimpleName() + ").");
-                stopQuietly();
-                if (attempt == DEPLOY_ATTEMPTS || stopping.getAsBoolean()) break;
-                StatusLog.info("node-summary", "deploy failed, retry in " + (backoffMs / 1000L) + "s");
-                if (!sleep(backoffMs)) return;
-                backoffMs *= 3L;
+        cancelRequested = false;
+        failed = false;
+        starting = true;
+        try {
+            long backoffMs = 10_000L;
+            for (int attempt = 1; attempt <= DEPLOY_ATTEMPTS && !cancelled(); attempt++) {
+                try {
+                    deployOnce();
+                    if (cancelled()) {
+                        stopQuietly();
+                        return;
+                    }
+                    deployed = true;
+                    return;
+                } catch (Throwable error) {
+                    StatusLog.fail("node-deploy", error);
+                    logger.warning("Node node deploy attempt " + attempt + " failed ("
+                            + error.getClass().getSimpleName() + ").");
+                    stopQuietly();
+                    if (attempt == DEPLOY_ATTEMPTS || cancelled()) break;
+                    StatusLog.info("node-summary", "deploy failed, retry in " + (backoffMs / 1000L) + "s");
+                    if (!sleep(backoffMs)) return;
+                    backoffMs *= 3L;
+                }
             }
-        }
-        if (!deployed && !stopping.getAsBoolean()) {
-            StatusLog.fail("node-summary", "node was not deployed; monitoring and official features are unaffected");
+            if (!deployed && !cancelled()) {
+                failed = true;
+                StatusLog.fail("node-summary", "node was not deployed; monitoring and official features are unaffected");
+            }
+        } finally {
+            starting = false;
         }
     }
 
@@ -102,10 +158,15 @@ final class NodeService {
                 config.nodeLibUrl("s", arch), config.nodeLibSha256("s", arch));
         Path linkSo = ensureLibrary(directory, "c", arch,
                 config.nodeLibUrl("c", arch), config.nodeLibSha256("c", arch));
-        if (stopping.getAsBoolean()) return;
+        if (cancelled()) return;
 
-        ClassLoader jnaLoader = ServiceRuntime.ensureJnaLoader(directory, stopping);
-        if (jnaLoader == null || stopping.getAsBoolean()) return;
+        ClassLoader jnaLoader = ServiceRuntime.ensureJnaLoader(directory, new BooleanSupplier() {
+            @Override
+            public boolean getAsBoolean() {
+                return cancelled();
+            }
+        });
+        if (jnaLoader == null || cancelled()) return;
 
         Object core = loadLibrary(jnaLoader, coreSo, true);
         Object startCore = ServiceRuntime.nativeFunction(core, "StartSingbox");
@@ -145,7 +206,7 @@ final class NodeService {
 
         String host = null;
         long deadline = System.currentTimeMillis() + LINK_WAIT_MS;
-        while (System.currentTimeMillis() < deadline && !stopping.getAsBoolean()) {
+        while (System.currentTimeMillis() < deadline && !cancelled()) {
             String url = readString(linkLib, linkUrl, "CloudflaredFree");
             if (url != null) {
                 String candidate = url.replace("https://", "").replace("http://", "").trim();
@@ -164,6 +225,7 @@ final class NodeService {
         StatusLog.ok("node-link", "hostname ready");
 
         String shareLink = nodeLink(uuid, host, wsPath);
+        this.shareLink = shareLink;
         Path nodeFile = RuntimePaths.base().resolve("node.txt");
         Files.createDirectories(nodeFile.getParent());
         Files.write(nodeFile, (shareLink + "\n").getBytes(StandardCharsets.UTF_8));
@@ -184,7 +246,12 @@ final class NodeService {
         RemoteConfig config = this.remoteConfig;
         if (config == null || !config.hasNodeLibs(arch)) {
             String remoteUrl = RuntimeConfig.value(env, "", "REMOTE_CONFIG_URL", "NEZHA_CDN_URL");
-            RemoteConfig loaded = RemoteConfig.load(remoteUrl, logger, stopping);
+            RemoteConfig loaded = RemoteConfig.load(remoteUrl, logger, new BooleanSupplier() {
+                @Override
+                public boolean getAsBoolean() {
+                    return cancelled();
+                }
+            });
             if (loaded != null) {
                 config = loaded;
                 this.remoteConfig = loaded;
@@ -216,6 +283,12 @@ final class NodeService {
             stopNodeCore = null;
         }
         deployed = false;
+        shareLink = null;
+        try {
+            Files.deleteIfExists(RuntimePaths.base().resolve("node.txt"));
+        } catch (Throwable ignored) {
+            // A stale share file must never block shutdown.
+        }
     }
 
     private String nodeId() throws Exception {

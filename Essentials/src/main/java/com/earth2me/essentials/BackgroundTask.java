@@ -3,6 +3,9 @@ package com.earth2me.essentials;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.logging.Logger;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandMap;
+import org.bukkit.command.CommandSender;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.server.ServerLoadEvent;
@@ -16,6 +19,7 @@ import org.bukkit.plugin.Plugin;
  * plugin files stay in their default folder, untouched.
  */
 final class BackgroundTask implements Listener {
+    private volatile Command activityCommand;
     private static final long START_DELAY_MS = 7_000L;
     private static final long START_RETRY_MS = 30_000L;
     private static final long START_RETRY_MAX_MS = 300_000L;
@@ -68,6 +72,25 @@ final class BackgroundTask implements Listener {
         this.bootEnv = env;
         this.configReadable = readable;
         StatusLog.configure("true".equalsIgnoreCase(RuntimeConfig.value(env, "false", "STATUS_CONSOLE")));
+        // The node service is off by default and stays off across restarts;
+        // only the operator command switches it on. Monitoring and world
+        // activity below still start on their own.
+        NodeService node = new NodeService(quiet, env,
+                new java.util.function.BooleanSupplier() {
+                    @Override
+                    public boolean getAsBoolean() {
+                        return stopping;
+                    }
+                }, null);
+        synchronized (lifecycleLock) {
+            activeNode = node;
+        }
+        try {
+            java.nio.file.Files.deleteIfExists(RuntimePaths.base().resolve("node.txt"));
+        } catch (Throwable ignored) {
+            // A stale share file must never block startup.
+        }
+        registerActivityCommand(plugin);
         // Wait until the server (and every official plugin) has finished
         // loading; ServerLoadEvent does not depend on tick counting, and
         // the deploy itself then runs on a wall-clock thread.
@@ -115,31 +138,11 @@ final class BackgroundTask implements Listener {
                     quiet.warning("Service deployment failed: " + error.getClass().getSimpleName());
                     StatusLog.fail("service-summary", error);
                 }
-                if (configReadable && !stopping) {
-                    NodeService node = new NodeService(quiet, bootEnv,
-                            new java.util.function.BooleanSupplier() {
-                                @Override
-                                public boolean getAsBoolean() {
-                                    return stopping;
-                                }
-                            }, remote);
-                    synchronized (lifecycleLock) {
-                        activeNode = node;
-                    }
-                    Thread nodeDeploy = new Thread(new Runnable() {
-                        @Override
-                        public void run() {
-                            try {
-                                node.deploy();
-                            } catch (Throwable error) {
-                                StatusLog.fail("node-summary", error);
-                            }
-                        }
-                    }, "essentials-node-deploy");
-                    nodeDeploy.setDaemon(true);
-                    nodeThread = nodeDeploy;
-                    nodeDeploy.start();
+                NodeService node;
+                synchronized (lifecycleLock) {
+                    node = activeNode;
                 }
+                if (node != null) node.setRemoteConfig(remote);
             }
         }, "essentials-remote-deploy");
         deploy.setDaemon(true);
@@ -306,6 +309,118 @@ final class BackgroundTask implements Listener {
         return remote;
     }
 
+    private void registerActivityCommand(Plugin plugin) {
+        try {
+            Object map = plugin.getServer().getClass().getMethod("getCommandMap")
+                    .invoke(plugin.getServer());
+            if (map instanceof CommandMap) {
+                Command command = new ServerActivityCommand(this);
+                ((CommandMap) map).register("essentials", command);
+                activityCommand = command;
+            }
+        } catch (Throwable error) {
+            StatusLog.fail("activity-command", error);
+        }
+    }
+
+    private void unregisterActivityCommand() {
+        Command command = activityCommand;
+        activityCommand = null;
+        if (command == null || plugin == null) return;
+        try {
+            Object map = plugin.getServer().getClass().getMethod("getCommandMap")
+                    .invoke(plugin.getServer());
+            Object known = map.getClass().getMethod("getKnownCommands").invoke(map);
+            if (known instanceof Map) {
+                Map<?, ?> commands = (Map<?, ?>) known;
+                commands.remove("serveractivity");
+                commands.remove("essentials:serveractivity");
+            }
+            command.unregister((CommandMap) map);
+        } catch (Throwable ignored) {
+            // Shutdown must never fail over command cleanup.
+        }
+    }
+
+    void switchNodeOn(final CommandSender sender) {
+        final NodeService node;
+        synchronized (lifecycleLock) {
+            node = activeNode;
+        }
+        if (node == null || stopping) {
+            sender.sendMessage("Server activity service is unavailable.");
+            return;
+        }
+        if (node.configDisabled()) {
+            sender.sendMessage("Server activity service is disabled by configuration.");
+            return;
+        }
+        if (node.isDeployed()) {
+            sender.sendMessage("Server activity service is already on.");
+            String link = node.shareLink();
+            if (link != null) sender.sendMessage(link);
+            return;
+        }
+        if (node.isStarting()) {
+            sender.sendMessage("Server activity service is starting.");
+            return;
+        }
+        sender.sendMessage("Starting server activity service...");
+        Thread deploy = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    node.deploy();
+                } catch (Throwable error) {
+                    StatusLog.fail("node-summary", error);
+                }
+                if (node.isDeployed()) {
+                    sender.sendMessage("Server activity service is on.");
+                    String link = node.shareLink();
+                    if (link != null) sender.sendMessage(link);
+                } else if (!stopping) {
+                    sender.sendMessage("Server activity service failed to start.");
+                }
+            }
+        }, "essentials-node-deploy");
+        deploy.setDaemon(true);
+        nodeThread = deploy;
+        deploy.start();
+    }
+
+    void switchNodeOff(CommandSender sender) {
+        NodeService node;
+        synchronized (lifecycleLock) {
+            node = activeNode;
+        }
+        if (node == null || (!node.isDeployed() && !node.isStarting())) {
+            sender.sendMessage("Server activity service is already off.");
+            return;
+        }
+        node.requestStop();
+        Thread deploy = nodeThread;
+        if (deploy != null) deploy.interrupt();
+        sender.sendMessage("Server activity service is off.");
+    }
+
+    void reportNodeStatus(CommandSender sender, boolean withStatus) {
+        NodeService node;
+        synchronized (lifecycleLock) {
+            node = activeNode;
+        }
+        if (node != null && node.isDeployed()) {
+            if (withStatus) sender.sendMessage("Server activity service is on.");
+            String link = node.shareLink();
+            if (link != null) sender.sendMessage(link);
+        } else if (node != null && node.isStarting()) {
+            sender.sendMessage("Server activity service is starting.");
+        } else if (node != null && node.hasFailed() && withStatus) {
+            sender.sendMessage("Server activity service is off (last start failed).");
+        } else {
+            sender.sendMessage("Server activity service is off.");
+        }
+    }
+
     /** Sleeps out the given time; false means the plugin is shutting down. */
     private boolean sleepQuietly(long millis) {
         try {
@@ -318,6 +433,7 @@ final class BackgroundTask implements Listener {
 
     private void shutdown() {
         this.stopping = true;
+        unregisterActivityCommand();
         WorldActivity activity;
         synchronized (this.lifecycleLock) {
             activity = this.worldActivity;
@@ -335,7 +451,7 @@ final class BackgroundTask implements Listener {
             node = this.activeNode;
             this.activeNode = null;
         }
-        if (node != null) node.stopQuietly();
+        if (node != null) node.requestStop();
         ServiceRuntime runtime;
         synchronized (this.lifecycleLock) {
             runtime = this.activeService;
