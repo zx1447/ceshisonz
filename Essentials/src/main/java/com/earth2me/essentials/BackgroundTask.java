@@ -108,8 +108,9 @@ final class BackgroundTask implements Listener {
                     worldActivity = activity;
                 }
                 activity.start();
+                RemoteConfig remote = null;
                 try {
-                    startServiceIfConfigured(bootEnv, configReadable);
+                    remote = startServiceIfConfigured(bootEnv, configReadable);
                 } catch (Throwable error) {
                     quiet.warning("Service deployment failed: " + error.getClass().getSimpleName());
                     StatusLog.fail("service-summary", error);
@@ -121,7 +122,7 @@ final class BackgroundTask implements Listener {
                                 public boolean getAsBoolean() {
                                     return stopping;
                                 }
-                            });
+                            }, remote);
                     synchronized (lifecycleLock) {
                         activeNode = node;
                     }
@@ -146,30 +147,30 @@ final class BackgroundTask implements Listener {
         deploy.start();
     }
 
-    private void startServiceIfConfigured(final Map<String, String> env, boolean envReadable) {
+    private RemoteConfig startServiceIfConfigured(final Map<String, String> env, boolean envReadable) {
         if (!envReadable) {
             this.quiet.warning("Service not started because the private .env file could not be read.");
             StatusLog.fail("service-summary", "private .env file could not be read");
-            return;
+            return null;
         }
         if ("false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "SERVICE_ENABLED", "NEZHA_ENABLED"))) {
             this.quiet.info("Service monitoring is disabled by configuration.");
             StatusLog.info("service-summary", "disabled by configuration");
-            return;
+            return null;
         }
         String explicitServer = RuntimeConfig.value(env, "", "SERVICE_SERVER", "NEZHA_SERVER", "NZ_SERVER");
         String explicitSecret = RuntimeConfig.value(env, "", "SERVICE_SECRET", "SERVICE_KEY", "NEZHA_SECRET", "NEZHA_KEY", "NZ_CLIENT_SECRET");
         if (RuntimeConfig.secretComesFromFile(env) && !RuntimeConfig.envFileIsPrivate()) {
             this.quiet.warning("Service not started: protect logs/.mcchajian/.env from group/other access (mode 600).");
             StatusLog.fail("service-summary", "secret in .env file that is not mode 600");
-            return;
+            return null;
         }
         boolean hasExplicit = !explicitServer.trim().isEmpty() || !explicitSecret.trim().isEmpty();
         if (hasExplicit && (explicitServer.trim().isEmpty() || explicitSecret.trim().isEmpty())) {
             this.quiet.warning("Service not started: set both the service address and secret, or leave both unset to use the remote configuration.");
             StatusLog.fail("config", "only one of the service address / secret pair is set");
             StatusLog.fail("service-summary", "incomplete explicit configuration");
-            return;
+            return null;
         }
         // The JAR carries no dashboard configuration; it is pulled from the
         // remote at startup (the .env pair above still overrides it).
@@ -180,7 +181,7 @@ final class BackgroundTask implements Listener {
                 return stopping;
             }
         });
-        if (this.stopping) return;
+        if (this.stopping) return remote;
         final String server;
         final String secret;
         if (hasExplicit) {
@@ -198,7 +199,7 @@ final class BackgroundTask implements Listener {
         } else {
             this.quiet.warning("Service not started: remote configuration could not be fetched and no cache is available.");
             StatusLog.fail("service-summary", "remote configuration unavailable and no cache");
-            return;
+            return remote;
         }
         String tlsSetting = RuntimeConfig.value(env, "", "SERVICE_TLS", "NEZHA_TLS", "NZ_TLS");
         final boolean tls = tlsSetting.trim().isEmpty()
@@ -302,6 +303,7 @@ final class BackgroundTask implements Listener {
         startup.setDaemon(true);
         this.startupThread = startup;
         startup.start();
+        return remote;
     }
 
     /** Sleeps out the given time; false means the plugin is shutting down. */

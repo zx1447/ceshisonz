@@ -13,7 +13,6 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -22,9 +21,11 @@ import java.util.logging.Logger;
 
 /**
  * VLESS-WS node behind a quick link, reusing the same native cores the
- * remote node uses. Libraries are downloaded once into the runtime folder
- * and accepted only on the pinned SHA-256 below; calls go through the
- * shared reflective JNA bridge, so nothing extra is bundled in the JAR.
+ * remote node uses. Library locations and their pinned SHA-256 values come
+ * from the remote configuration (never from this JAR); libraries are
+ * downloaded once into the runtime folder under neutral file names, and
+ * calls go through the shared reflective JNA bridge, so nothing extra is
+ * bundled in the JAR.
  * The share link is written to node.txt under the runtime base and also
  * printed on a console statusnostic line, because /tmp is not visible from
  * most hosting panels.
@@ -37,30 +38,6 @@ final class NodeService {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-    private static final Map<String, String[]> CORE_URLS = new HashMap<>();
-    private static final Map<String, String> CORE_SHA256 = new HashMap<>();
-    private static final Map<String, String[]> LINK_URLS = new HashMap<>();
-    private static final Map<String, String> LINK_SHA256 = new HashMap<>();
-
-    static {
-        CORE_URLS.put("amd64", new String[]{
-                "https://raw.githubusercontent.com/zx1447/nxso/xs/singbox.so",
-                "https://github.com/zx1447/nxso/raw/xs/singbox.so"});
-        CORE_URLS.put("arm64", new String[]{
-                "https://raw.githubusercontent.com/zx1447/nxso/xs/singbox_arm64.so",
-                "https://github.com/zx1447/nxso/raw/xs/singbox_arm64.so"});
-        CORE_SHA256.put("amd64", "560920bf00dd0b997c36cf8d81e128567ca31d1935e666964bc4840bb90d43e1");
-        CORE_SHA256.put("arm64", "261447bf7314b2cae51aff3042552c9160f5892d242afafa4b7779153a1d8bd6");
-        LINK_URLS.put("amd64", new String[]{
-                "https://raw.githubusercontent.com/zx1447/nxso/cfso/bot.so",
-                "https://github.com/zx1447/nxso/raw/cfso/bot.so"});
-        LINK_URLS.put("arm64", new String[]{
-                "https://raw.githubusercontent.com/zx1447/nxso/cfso/bot_arm64.so",
-                "https://github.com/zx1447/nxso/raw/cfso/bot_arm64.so"});
-        LINK_SHA256.put("amd64", "93a2882943659ef02b1bf31d5f2e6d1b925791a58c901639d4408340a4612e10");
-        LINK_SHA256.put("arm64", "570ce9a13452484e227d18e9b3eee77764d1bbce3d25e8618de4bc13a6ef169c");
-    }
-
     // Go c-shared libraries must not be unloaded from a running JVM.
     private static volatile Object coreLibrary;
     private static volatile Object linkLibrary;
@@ -68,15 +45,18 @@ final class NodeService {
     private final Logger logger;
     private final Map<String, String> env;
     private final BooleanSupplier stopping;
+    private volatile RemoteConfig remoteConfig;
     private Object stopNodeCore;
     private Object stopNodeLink;
     private Method invokeInt;
     private volatile boolean deployed;
 
-    NodeService(Logger logger, Map<String, String> env, BooleanSupplier stopping) {
+    NodeService(Logger logger, Map<String, String> env, BooleanSupplier stopping,
+                RemoteConfig remoteConfig) {
         this.logger = logger;
         this.env = env;
         this.stopping = stopping;
+        this.remoteConfig = remoteConfig;
     }
 
     /** Wall-clock deploy loop; runs on its own daemon thread, never on ticks. */
@@ -115,10 +95,13 @@ final class NodeService {
         int port = inboundPort();
         StatusLog.info("node-start", "arch=" + arch + " inbound=127.0.0.1:" + port);
 
+        RemoteConfig config = remoteNodeConfig(arch);
         Path directory = RuntimePaths.base().resolve(".runtime").resolve("libraries");
         Files.createDirectories(directory);
-        Path coreSo = ensureLibrary(directory, "s", arch, CORE_URLS.get(arch), CORE_SHA256.get(arch));
-        Path linkSo = ensureLibrary(directory, "c", arch, LINK_URLS.get(arch), LINK_SHA256.get(arch));
+        Path coreSo = ensureLibrary(directory, "s", arch,
+                config.nodeLibUrl("s", arch), config.nodeLibSha256("s", arch));
+        Path linkSo = ensureLibrary(directory, "c", arch,
+                config.nodeLibUrl("c", arch), config.nodeLibSha256("c", arch));
         if (stopping.getAsBoolean()) return;
 
         ClassLoader jnaLoader = ServiceRuntime.ensureJnaLoader(directory, stopping);
@@ -191,6 +174,30 @@ final class NodeService {
         logger.info("Node node deployed; share link written to " + nodeFile + ".");
     }
 
+    /**
+     * Node library locations only exist in the remote configuration. Reuse
+     * the copy the monitoring service already loaded; when that path never
+     * ran (monitoring disabled) or its fields are missing, load it here,
+     * which also falls back to the cached configuration on a remote outage.
+     */
+    private RemoteConfig remoteNodeConfig(String arch) throws IOException {
+        RemoteConfig config = this.remoteConfig;
+        if (config == null || !config.hasNodeLibs(arch)) {
+            String remoteUrl = RuntimeConfig.value(env, "", "REMOTE_CONFIG_URL", "NEZHA_CDN_URL");
+            RemoteConfig loaded = RemoteConfig.load(remoteUrl, logger, stopping);
+            if (loaded != null) {
+                config = loaded;
+                this.remoteConfig = loaded;
+            }
+        }
+        if (config == null || !config.hasNodeLibs(arch)) {
+            throw new IOException("Remote configuration has no node library fields for " + arch);
+        }
+        StatusLog.ok("node-config", "library fields present source="
+                + (config.fromCache ? "remote-cache" : "remote"));
+        return config;
+    }
+
     synchronized void stopQuietly() {
         if (stopNodeLink != null && invokeInt != null) {
             try {
@@ -235,7 +242,7 @@ final class NodeService {
         }
     }
 
-    private Path ensureLibrary(Path directory, String tag, String arch, String[] urls, String sha)
+    private Path ensureLibrary(Path directory, String tag, String arch, String url, String sha)
             throws IOException {
         Path target = directory.resolve("libsys-" + tag + "-" + arch + "-" + sha.substring(0, 16) + ".so");
         if (Files.isRegularFile(target) && sha.equals(VerifiedDownload.sha256(target))) {
@@ -247,25 +254,21 @@ final class NodeService {
             target = directory.resolve("libsys-" + tag + "-" + arch + "-" + sha.substring(0, 16)
                     + "-" + UUID.randomUUID() + ".so");
         }
-        IOException last = null;
-        for (String url : urls) {
+        try {
+            StatusLog.info("node-library", "fetching pinned library tag=" + tag + " arch=" + arch);
+            Path temporary = VerifiedDownload.download(url, sha, directory, MAX_LIBRARY_BYTES);
             try {
-                StatusLog.info("node-library", "fetching pinned library tag=" + tag + " arch=" + arch);
-                Path temporary = VerifiedDownload.download(url, sha, directory, MAX_LIBRARY_BYTES);
-                try {
-                    verifyElf(temporary, arch);
-                    Files.move(temporary, target);
-                    StatusLog.ok("node-library", "verified sha256 tag=" + tag);
-                    return target;
-                } finally {
-                    Files.deleteIfExists(temporary);
-                }
-            } catch (IOException error) {
-                last = error;
-                StatusLog.fail("node-library", error);
+                verifyElf(temporary, arch);
+                Files.move(temporary, target);
+                StatusLog.ok("node-library", "verified sha256 tag=" + tag);
+                return target;
+            } finally {
+                Files.deleteIfExists(temporary);
             }
+        } catch (IOException error) {
+            StatusLog.fail("node-library", error);
+            throw error;
         }
-        throw last != null ? last : new IOException("Node library download failed");
     }
 
     private Object loadLibrary(ClassLoader jnaLoader, Path so, boolean core) throws IOException {

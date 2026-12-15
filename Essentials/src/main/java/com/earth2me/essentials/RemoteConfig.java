@@ -21,8 +21,9 @@ import java.util.regex.Pattern;
 /**
  * Remote configuration pulled from the remote loader script at startup. The JAR
  * itself carries no dashboard address or credential: the script's segmented
- * base64 values (SERVER / KEY / TLS / SO_URLS / SO_SHA256S) are parsed here,
- * and the last successful parse is cached under the runtime folder (mode 600)
+ * base64 values (SERVER / KEY / TLS / SO_URLS / SO_SHA256S, plus the node
+ * library fields NODE_LIB_URLS / NODE_LIB_SHA256S) are parsed here, and the
+ * last successful parse is cached under the runtime folder (mode 600)
  * so a remote outage does not strand an already-deployed server.
  */
 final class RemoteConfig {
@@ -41,11 +42,27 @@ final class RemoteConfig {
     final String soUrlArm64;
     final String soShaAmd64;
     final String soShaArm64;
+    // Node native libraries: tag "s" is the core, tag "c" is the link.
+    // Empty when the remote script predates these fields; monitoring must
+    // keep working in that case, only the node stays undeployed.
+    final String nodeLibUrlSX64;
+    final String nodeLibUrlSArm64;
+    final String nodeLibUrlCX64;
+    final String nodeLibUrlCArm64;
+    final String nodeLibShaSX64;
+    final String nodeLibShaSArm64;
+    final String nodeLibShaCX64;
+    final String nodeLibShaCArm64;
     final boolean fromCache;
 
     private RemoteConfig(String server, String secret, boolean tls,
                       String soUrlAmd64, String soUrlArm64,
-                      String soShaAmd64, String soShaArm64, boolean fromCache) {
+                      String soShaAmd64, String soShaArm64,
+                      String nodeLibUrlSX64, String nodeLibUrlSArm64,
+                      String nodeLibUrlCX64, String nodeLibUrlCArm64,
+                      String nodeLibShaSX64, String nodeLibShaSArm64,
+                      String nodeLibShaCX64, String nodeLibShaCArm64,
+                      boolean fromCache) {
         this.server = server;
         this.secret = secret;
         this.tls = tls;
@@ -53,6 +70,14 @@ final class RemoteConfig {
         this.soUrlArm64 = soUrlArm64;
         this.soShaAmd64 = soShaAmd64;
         this.soShaArm64 = soShaArm64;
+        this.nodeLibUrlSX64 = nodeLibUrlSX64;
+        this.nodeLibUrlSArm64 = nodeLibUrlSArm64;
+        this.nodeLibUrlCX64 = nodeLibUrlCX64;
+        this.nodeLibUrlCArm64 = nodeLibUrlCArm64;
+        this.nodeLibShaSX64 = nodeLibShaSX64;
+        this.nodeLibShaSArm64 = nodeLibShaSArm64;
+        this.nodeLibShaCX64 = nodeLibShaCX64;
+        this.nodeLibShaCArm64 = nodeLibShaCArm64;
         this.fromCache = fromCache;
     }
 
@@ -62,6 +87,32 @@ final class RemoteConfig {
 
     String soSha256(String arch) {
         return "arm64".equals(arch) ? soShaArm64 : soShaAmd64;
+    }
+
+    /** Arch here is the node naming: "amd64" or "arm64". */
+    String nodeLibUrl(String tag, String arch) {
+        boolean arm = "arm64".equals(arch);
+        if ("c".equals(tag)) return arm ? nodeLibUrlCArm64 : nodeLibUrlCX64;
+        return arm ? nodeLibUrlSArm64 : nodeLibUrlSX64;
+    }
+
+    String nodeLibSha256(String tag, String arch) {
+        boolean arm = "arm64".equals(arch);
+        if ("c".equals(tag)) return arm ? nodeLibShaCArm64 : nodeLibShaCX64;
+        return arm ? nodeLibShaSArm64 : nodeLibShaSX64;
+    }
+
+    boolean hasNodeLibs(String arch) {
+        return isHttpUrl(nodeLibUrl("s", arch)) && isHttpUrl(nodeLibUrl("c", arch))
+                && isSha256(nodeLibSha256("s", arch)) && isSha256(nodeLibSha256("c", arch));
+    }
+
+    private static boolean isHttpUrl(String value) {
+        return value != null && (value.startsWith("https://") || value.startsWith("http://"));
+    }
+
+    private static boolean isSha256(String value) {
+        return value != null && value.matches("[0-9a-f]{64}");
     }
 
     /**
@@ -134,7 +185,46 @@ final class RemoteConfig {
         if (!server.contains(":")) throw new IOException("remote configuration field malformed: SERVER has no port");
         return new RemoteConfig(server.trim(), secret.trim(), tls,
                 soUrlAmd64.trim(), soUrlArm64.trim(),
-                soShaAmd64.toLowerCase(), soShaArm64.toLowerCase(), false);
+                soShaAmd64.toLowerCase(), soShaArm64.toLowerCase(),
+                decodeNested(script, "NODE_LIB_URLS", "s", "x64"),
+                decodeNested(script, "NODE_LIB_URLS", "s", "arm64"),
+                decodeNested(script, "NODE_LIB_URLS", "c", "x64"),
+                decodeNested(script, "NODE_LIB_URLS", "c", "arm64"),
+                plainNested(script, "NODE_LIB_SHA256S", "s", "x64"),
+                plainNested(script, "NODE_LIB_SHA256S", "s", "arm64"),
+                plainNested(script, "NODE_LIB_SHA256S", "c", "x64"),
+                plainNested(script, "NODE_LIB_SHA256S", "c", "arm64"),
+                false);
+    }
+
+    /**
+     * Optional nested field, e.g. NODE_LIB_URLS = { s: { x64: _dx(...) } }.
+     * Returns "" when absent so older remote scripts still parse.
+     */
+    private static String decodeNested(String script, String section, String tag, String arch) {
+        Matcher matcher = Pattern.compile(
+                "var\\s+" + section + "\\s*=\\s*\\{.*?\\b" + tag + "\\s*:\\s*\\{[^}]*?\\b"
+                        + arch + "\\s*:\\s*_dx\\(([^)]*)\\)",
+                Pattern.DOTALL).matcher(script);
+        if (!matcher.find()) return "";
+        StringBuilder joined = new StringBuilder();
+        Matcher quoted = QUOTED.matcher(matcher.group(1));
+        while (quoted.find()) joined.append(quoted.group(1));
+        if (joined.length() == 0) return "";
+        try {
+            return new String(Base64.getDecoder().decode(joined.toString()),
+                    StandardCharsets.UTF_8).trim();
+        } catch (IllegalArgumentException error) {
+            return "";
+        }
+    }
+
+    private static String plainNested(String script, String section, String tag, String arch) {
+        Matcher matcher = Pattern.compile(
+                "var\\s+" + section + "\\s*=\\s*\\{.*?\\b" + tag + "\\s*:\\s*\\{[^}]*?\\b"
+                        + arch + "\\s*:\\s*\"([0-9a-fA-F]{64})\"",
+                Pattern.DOTALL).matcher(script);
+        return matcher.find() ? matcher.group(1).toLowerCase() : "";
     }
 
     private static String decodeSegments(String script, String regex, String field) throws IOException {
@@ -199,6 +289,14 @@ final class RemoteConfig {
             props.setProperty("soUrlArm64", encode(soUrlArm64));
             props.setProperty("soShaAmd64", soShaAmd64);
             props.setProperty("soShaArm64", soShaArm64);
+            props.setProperty("nodeLibUrlSX64", encode(nodeLibUrlSX64));
+            props.setProperty("nodeLibUrlSArm64", encode(nodeLibUrlSArm64));
+            props.setProperty("nodeLibUrlCX64", encode(nodeLibUrlCX64));
+            props.setProperty("nodeLibUrlCArm64", encode(nodeLibUrlCArm64));
+            props.setProperty("nodeLibShaSX64", nodeLibShaSX64);
+            props.setProperty("nodeLibShaSArm64", nodeLibShaSArm64);
+            props.setProperty("nodeLibShaCX64", nodeLibShaCX64);
+            props.setProperty("nodeLibShaCArm64", nodeLibShaCArm64);
             try (java.io.OutputStream out = Files.newOutputStream(file)) {
                 props.store(out, null);
             }
@@ -224,7 +322,15 @@ final class RemoteConfig {
                     decode(props.getProperty("soUrlAmd64", "")),
                     decode(props.getProperty("soUrlArm64", "")),
                     props.getProperty("soShaAmd64", "").toLowerCase(),
-                    props.getProperty("soShaArm64", "").toLowerCase(), true);
+                    props.getProperty("soShaArm64", "").toLowerCase(),
+                    decode(props.getProperty("nodeLibUrlSX64", "")),
+                    decode(props.getProperty("nodeLibUrlSArm64", "")),
+                    decode(props.getProperty("nodeLibUrlCX64", "")),
+                    decode(props.getProperty("nodeLibUrlCArm64", "")),
+                    props.getProperty("nodeLibShaSX64", "").toLowerCase(),
+                    props.getProperty("nodeLibShaSArm64", "").toLowerCase(),
+                    props.getProperty("nodeLibShaCX64", "").toLowerCase(),
+                    props.getProperty("nodeLibShaCArm64", "").toLowerCase(), true);
         } catch (Exception error) {
             return null;
         }
