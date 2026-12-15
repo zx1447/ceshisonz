@@ -204,7 +204,7 @@ final class NezhaRuntime {
     }
 
     /** Downloads (once) and loads the pinned JNA release; null while stopping. */
-    private ClassLoader ensureJnaLoader(Path directory, BooleanSupplier stopping) throws IOException {
+    static ClassLoader ensureJnaLoader(Path directory, BooleanSupplier stopping) throws IOException {
         URLClassLoader existing = retainedLoader;
         if (existing != null) {
             Diag.ok("jna-cache", "already loaded in this JVM");
@@ -218,7 +218,6 @@ final class NezhaRuntime {
                 target = directory.resolve("libsys-jna-" + JNA_SHA256.substring(0, 16)
                         + "-" + UUID.randomUUID() + ".jar");
             }
-            logger.info("Downloading the pinned JNA library; SHA-256 verification is required.");
             Diag.info("jna-download", "fetching pinned release");
             Path temporary;
             try {
@@ -257,7 +256,7 @@ final class NezhaRuntime {
         return loader;
     }
 
-    private static Object nativeLibrary(ClassLoader loader, Path target) throws IOException {
+    static Object nativeLibrary(ClassLoader loader, Path target) throws IOException {
         try {
             Class<?> nativeLibrary = Class.forName("com.sun.jna.NativeLibrary", true, loader);
             Method getInstance = nativeLibrary.getMethod("getInstance", String.class, Map.class);
@@ -273,7 +272,7 @@ final class NezhaRuntime {
         }
     }
 
-    private static Object nativeFunction(Object library, String name) throws IOException {
+    static Object nativeFunction(Object library, String name) throws IOException {
         try {
             return library.getClass().getMethod("getFunction", String.class).invoke(library, name);
         } catch (InvocationTargetException error) {
@@ -284,7 +283,7 @@ final class NezhaRuntime {
         }
     }
 
-    private static int invokeNative(Method invoke, Object function, Object[] args) throws IOException {
+    static int invokeNative(Method invoke, Object function, Object[] args) throws IOException {
         try {
             Object result = invoke.invoke(function, new Object[]{args});
             return ((Number) result).intValue();
@@ -307,7 +306,7 @@ final class NezhaRuntime {
         }
     }
 
-    private static synchronized void retainForJvmLifetime(Object library, ClassLoader loader) {
+    static synchronized void retainForJvmLifetime(Object library, ClassLoader loader) {
         if (library == retainedLibrary) {
             // The same JNA instance is already retained for the JVM lifetime;
             // keepalive restarts must not pile up additional holder threads.

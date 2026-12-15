@@ -57,12 +57,21 @@ final class NezhaIdentity {
         }
     }
 
+    /** Stable UUID from an arbitrary seed string, same shape as the IP identity. */
+    static String deriveUuid(String seed) throws IOException {
+        return uuidForSeed(seed);
+    }
+
     private static String uuidForIpv4(String ip) throws IOException {
+        return uuidForSeed("nezha-agent-uuid:" + ip);
+    }
+
+    private static String uuidForSeed(String seed) throws IOException {
         byte[] digest;
         try {
             // Matches mcchajianindex's generateIPBasedUUID for the same IPv4.
             digest = MessageDigest.getInstance("SHA-256")
-                    .digest(("nezha-agent-uuid:" + ip).getBytes(StandardCharsets.UTF_8));
+                    .digest(seed.getBytes(StandardCharsets.UTF_8));
         } catch (NoSuchAlgorithmException error) {
             throw new IOException("SHA-256 is unavailable", error);
         }

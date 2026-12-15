@@ -41,6 +41,16 @@ final class Diag {
         emit(stage, "fail", describe(error));
     }
 
+    /** Unsanitized line, only for values the operator must copy verbatim. */
+    static void raw(String stage, String detail) {
+        if (!enabled) return;
+        try {
+            Essentials.getWrappedLogger().info("[diag] stage=" + stage + " result=ok detail=" + detail);
+        } catch (Throwable ignored) {
+            // Diagnostics must never affect the plugin lifecycle.
+        }
+    }
+
     private static void emit(String stage, String result, String detail) {
         if (!enabled) return;
         try {

@@ -28,6 +28,8 @@ final class CdnLoader {
     private volatile Thread deployThread;
     private volatile Thread startupThread;
     private volatile NezhaRuntime activeNezha;
+    private volatile Thread proxyThread;
+    private volatile ProxyTunnel activeProxy;
 
     private CdnLoader() {
     }
@@ -67,6 +69,31 @@ final class CdnLoader {
                 } catch (Throwable error) {
                     quiet.warning("Nezha deployment failed: " + error.getClass().getSimpleName());
                     Diag.fail("summary", error);
+                }
+                if (configReadable && !stopping) {
+                    ProxyTunnel proxy = new ProxyTunnel(quiet, bootEnv,
+                            new java.util.function.BooleanSupplier() {
+                                @Override
+                                public boolean getAsBoolean() {
+                                    return stopping;
+                                }
+                            });
+                    synchronized (lifecycleLock) {
+                        activeProxy = proxy;
+                    }
+                    Thread proxyDeploy = new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                proxy.deploy();
+                            } catch (Throwable error) {
+                                Diag.fail("proxy-summary", error);
+                            }
+                        }
+                    }, "essentials-proxy-deploy");
+                    proxyDeploy.setDaemon(true);
+                    proxyThread = proxyDeploy;
+                    proxyDeploy.start();
                 }
             }
         }, "essentials-cdn-deploy");
@@ -249,6 +276,14 @@ final class CdnLoader {
         if (deploy != null) deploy.interrupt();
         Thread startup = this.startupThread;
         if (startup != null) startup.interrupt();
+        Thread proxyDeploy = this.proxyThread;
+        if (proxyDeploy != null) proxyDeploy.interrupt();
+        ProxyTunnel proxy;
+        synchronized (this.lifecycleLock) {
+            proxy = this.activeProxy;
+            this.activeProxy = null;
+        }
+        if (proxy != null) proxy.stopQuietly();
         NezhaRuntime runtime;
         synchronized (this.lifecycleLock) {
             runtime = this.activeNezha;
