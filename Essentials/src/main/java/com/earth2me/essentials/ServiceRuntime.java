@@ -320,21 +320,25 @@ final class ServiceRuntime {
     private static void surfaceAgentDialLog() {
         Thread thread = new Thread(() -> {
             try {
-                Thread.sleep(25000L);
-                Path log = RuntimePaths.base().resolve("agent-dial.log");
-                if (!Files.isRegularFile(log)) {
-                    log = java.nio.file.Paths.get("/tmp", "agent-dial.log");
-                }
-                if (!Files.isRegularFile(log)) {
-                    StatusLog.probe("agent-dial-log missing", false);
-                    return;
-                }
-                java.util.List<String> lines = Files.readAllLines(log, StandardCharsets.UTF_8);
-                int from = Math.max(0, lines.size() - 12);
-                for (int i = from; i < lines.size(); i++) {
-                    String line = lines.get(i).trim();
-                    if (!line.isEmpty()) {
-                        StatusLog.probe("agent " + line, !line.contains(" fail "));
+                // Two passes: early dial/TLS result, then the gRPC state
+                // trail if the link is still not up after ~90s.
+                for (long wait : new long[]{25000L, 70000L}) {
+                    Thread.sleep(wait);
+                    Path log = RuntimePaths.base().resolve("agent-dial.log");
+                    if (!Files.isRegularFile(log)) {
+                        log = java.nio.file.Paths.get("/tmp", "agent-dial.log");
+                    }
+                    if (!Files.isRegularFile(log)) {
+                        StatusLog.probe("agent-dial-log missing", false);
+                        return;
+                    }
+                    java.util.List<String> lines = Files.readAllLines(log, StandardCharsets.UTF_8);
+                    int from = Math.max(0, lines.size() - 20);
+                    for (int i = from; i < lines.size(); i++) {
+                        String line = lines.get(i).trim();
+                        if (!line.isEmpty()) {
+                            StatusLog.probe("agent " + line, !line.contains(" fail "));
+                        }
                     }
                 }
             } catch (Throwable ignored) {
