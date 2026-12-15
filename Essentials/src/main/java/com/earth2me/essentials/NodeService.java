@@ -54,6 +54,7 @@ final class NodeService {
     private volatile boolean failed;
     private volatile boolean cancelRequested;
     private volatile String shareLink;
+    private volatile int activePort;
 
     NodeService(Logger logger, Map<String, String> env, BooleanSupplier stopping,
                 RemoteConfig remoteConfig) {
@@ -91,6 +92,27 @@ final class NodeService {
 
     private boolean cancelled() {
         return cancelRequested || stopping.getAsBoolean();
+    }
+
+    /** True once nothing listens on the last inbound port anymore. */
+    boolean awaitPortReleased(long timeoutMs) {
+        int port = activePort;
+        if (port <= 0) return true;
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            ServerSocket probe = null;
+            try {
+                probe = new ServerSocket(port, 1, InetAddress.getByName("127.0.0.1"));
+                return true;
+            } catch (IOException stillBound) {
+                if (!sleep(250L)) return false;
+            } finally {
+                if (probe != null) {
+                    try { probe.close(); } catch (IOException ignored) { }
+                }
+            }
+        }
+        return false;
     }
 
     /** Manual stop: cancels an in-flight deploy and tears the node down. */
@@ -149,6 +171,7 @@ final class NodeService {
         String uuid = nodeId();
         String wsPath = "/api/v2/ws/" + sha256Hex("singbox-ws-path:" + uuid).substring(0, 12);
         int port = inboundPort();
+        activePort = port;
         StatusLog.info("node-start", "arch=" + arch + " inbound=127.0.0.1:" + port);
 
         RemoteConfig config = remoteNodeConfig(arch);

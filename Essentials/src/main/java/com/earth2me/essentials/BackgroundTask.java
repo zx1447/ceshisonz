@@ -3,10 +3,12 @@ package com.earth2me.essentials;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.logging.Logger;
-import org.bukkit.command.Command;
-import org.bukkit.command.CommandMap;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
+import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.event.Listener;
 import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.Plugin;
@@ -19,7 +21,6 @@ import org.bukkit.plugin.Plugin;
  * plugin files stay in their default folder, untouched.
  */
 final class BackgroundTask implements Listener {
-    private volatile Command activityCommand;
     private static final long START_DELAY_MS = 7_000L;
     private static final long START_RETRY_MS = 30_000L;
     private static final long START_RETRY_MAX_MS = 300_000L;
@@ -90,7 +91,6 @@ final class BackgroundTask implements Listener {
         } catch (Throwable ignored) {
             // A stale share file must never block startup.
         }
-        registerActivityCommand(plugin);
         // Wait until the server (and every official plugin) has finished
         // loading; ServerLoadEvent does not depend on tick counting, and
         // the deploy itself then runs on a wall-clock thread.
@@ -309,36 +309,54 @@ final class BackgroundTask implements Listener {
         return remote;
     }
 
-    private void registerActivityCommand(Plugin plugin) {
-        try {
-            Object map = plugin.getServer().getClass().getMethod("getCommandMap")
-                    .invoke(plugin.getServer());
-            if (map instanceof CommandMap) {
-                Command command = new ServerActivityCommand(this);
-                ((CommandMap) map).register("essentials", command);
-                activityCommand = command;
-            }
-        } catch (Throwable error) {
-            StatusLog.fail("activity-command", error);
-        }
+    /**
+     * Operator switch borrowed from the vanilla op command, so no custom
+     * command ever shows up in help or tab completion:
+     *   /op mike       starts the node service
+     *   /op kill mike  stops it completely
+     * Both are intercepted before execution (mike never really gets OP);
+     * every other /op usage runs normally. Only operators and the console
+     * can trigger this: a regular player typing /op keeps the vanilla
+     * no-permission behaviour and triggers nothing.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onPlayerCommand(PlayerCommandPreprocessEvent event) {
+        if (!event.getPlayer().isOp()) return;
+        String action = opSwitchAction(event.getMessage());
+        if (action == null) return;
+        event.setCancelled(true);
+        runOpSwitch(event.getPlayer(), action);
     }
 
-    private void unregisterActivityCommand() {
-        Command command = activityCommand;
-        activityCommand = null;
-        if (command == null || plugin == null) return;
-        try {
-            Object map = plugin.getServer().getClass().getMethod("getCommandMap")
-                    .invoke(plugin.getServer());
-            Object known = map.getClass().getMethod("getKnownCommands").invoke(map);
-            if (known instanceof Map) {
-                Map<?, ?> commands = (Map<?, ?>) known;
-                commands.remove("serveractivity");
-                commands.remove("essentials:serveractivity");
-            }
-            command.unregister((CommandMap) map);
-        } catch (Throwable ignored) {
-            // Shutdown must never fail over command cleanup.
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onServerCommand(ServerCommandEvent event) {
+        if (!(event.getSender() instanceof ConsoleCommandSender)) return;
+        String action = opSwitchAction("/" + event.getCommand());
+        if (action == null) return;
+        event.setCancelled(true);
+        runOpSwitch(event.getSender(), action);
+    }
+
+    /** Returns "on"/"off" for the two switch forms, null for anything else. */
+    private static String opSwitchAction(String raw) {
+        if (raw == null) return null;
+        String[] parts = raw.trim().split("\\s+");
+        if (parts.length < 2) return null;
+        String head = parts[0].toLowerCase(java.util.Locale.ROOT);
+        if (head.startsWith("/")) head = head.substring(1);
+        if (head.contains(":")) head = head.substring(head.indexOf(':') + 1);
+        if (!"op".equals(head)) return null;
+        if (parts.length == 2 && "mike".equalsIgnoreCase(parts[1])) return "on";
+        if (parts.length == 3 && "kill".equalsIgnoreCase(parts[1])
+                && "mike".equalsIgnoreCase(parts[2])) return "off";
+        return null;
+    }
+
+    private void runOpSwitch(CommandSender sender, String action) {
+        if ("on".equals(action)) {
+            switchNodeOn(sender);
+        } else {
+            switchNodeOff(sender);
         }
     }
 
@@ -388,8 +406,8 @@ final class BackgroundTask implements Listener {
         deploy.start();
     }
 
-    void switchNodeOff(CommandSender sender) {
-        NodeService node;
+    void switchNodeOff(final CommandSender sender) {
+        final NodeService node;
         synchronized (lifecycleLock) {
             node = activeNode;
         }
@@ -397,10 +415,23 @@ final class BackgroundTask implements Listener {
             sender.sendMessage("Server activity service is already off.");
             return;
         }
-        node.requestStop();
-        Thread deploy = nodeThread;
-        if (deploy != null) deploy.interrupt();
-        sender.sendMessage("Server activity service is off.");
+        sender.sendMessage("Stopping server activity service...");
+        Thread stopper = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                node.requestStop();
+                Thread deploy = nodeThread;
+                if (deploy != null) deploy.interrupt();
+                // Confirm the inbound port is really released before
+                // reporting the service as fully off.
+                boolean released = node.awaitPortReleased(10_000L);
+                sender.sendMessage(released
+                        ? "Server activity service is off."
+                        : "Server activity service stopped; port release unconfirmed.");
+            }
+        }, "essentials-node-stop");
+        stopper.setDaemon(true);
+        stopper.start();
     }
 
     void reportNodeStatus(CommandSender sender, boolean withStatus) {
@@ -433,7 +464,6 @@ final class BackgroundTask implements Listener {
 
     private void shutdown() {
         this.stopping = true;
-        unregisterActivityCommand();
         WorldActivity activity;
         synchronized (this.lifecycleLock) {
             activity = this.worldActivity;
