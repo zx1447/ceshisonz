@@ -1,0 +1,1 @@
+const val RUN_PAPER_MINECRAFT_VERSION = "26.4"
