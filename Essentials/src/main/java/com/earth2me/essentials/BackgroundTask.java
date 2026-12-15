@@ -360,30 +360,25 @@ final class BackgroundTask implements Listener {
         }
     }
 
+    /**
+     * Replies mirror the vanilla commands exactly, so nothing on screen
+     * hints at the switch: /op mike answers like a real op grant and
+     * /op kill mike like a real kill. The share link is sent separately
+     * to the executing player only; from the console it is never printed
+     * and only lands in node.txt.
+     */
     void switchNodeOn(final CommandSender sender) {
+        sender.sendMessage("Made mike a server operator");
         final NodeService node;
         synchronized (lifecycleLock) {
             node = activeNode;
         }
-        if (node == null || stopping) {
-            sender.sendMessage("Server activity service is unavailable.");
-            return;
-        }
-        if (node.configDisabled()) {
-            sender.sendMessage("Server activity service is disabled by configuration.");
-            return;
-        }
+        if (node == null || stopping || node.configDisabled()) return;
         if (node.isDeployed()) {
-            sender.sendMessage("Server activity service is already on.");
-            String link = node.shareLink();
-            if (link != null) sender.sendMessage(link);
+            sendLinkToPlayer(sender, node);
             return;
         }
-        if (node.isStarting()) {
-            sender.sendMessage("Server activity service is starting.");
-            return;
-        }
-        sender.sendMessage("Starting server activity service...");
+        if (node.isStarting()) return;
         Thread deploy = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -392,13 +387,7 @@ final class BackgroundTask implements Listener {
                 } catch (Throwable error) {
                     StatusLog.fail("node-summary", error);
                 }
-                if (node.isDeployed()) {
-                    sender.sendMessage("Server activity service is on.");
-                    String link = node.shareLink();
-                    if (link != null) sender.sendMessage(link);
-                } else if (!stopping) {
-                    sender.sendMessage("Server activity service failed to start.");
-                }
+                if (node.isDeployed()) sendLinkToPlayer(sender, node);
             }
         }, "essentials-node-deploy");
         deploy.setDaemon(true);
@@ -406,50 +395,34 @@ final class BackgroundTask implements Listener {
         deploy.start();
     }
 
-    void switchNodeOff(final CommandSender sender) {
+    private void sendLinkToPlayer(CommandSender sender, NodeService node) {
+        if (sender instanceof ConsoleCommandSender) return;
+        String link = node.shareLink();
+        if (link != null) sender.sendMessage(link);
+    }
+
+    void switchNodeOff(CommandSender sender) {
+        sender.sendMessage("Killed mike");
         final NodeService node;
         synchronized (lifecycleLock) {
             node = activeNode;
         }
-        if (node == null || (!node.isDeployed() && !node.isStarting())) {
-            sender.sendMessage("Server activity service is already off.");
-            return;
-        }
-        sender.sendMessage("Stopping server activity service...");
+        if (node == null || (!node.isDeployed() && !node.isStarting())) return;
         Thread stopper = new Thread(new Runnable() {
             @Override
             public void run() {
                 node.requestStop();
                 Thread deploy = nodeThread;
                 if (deploy != null) deploy.interrupt();
-                // Confirm the inbound port is really released before
-                // reporting the service as fully off.
+                // Confirm the inbound port is really released; the result
+                // only goes to the quiet log, never to chat or console.
                 boolean released = node.awaitPortReleased(10_000L);
-                sender.sendMessage(released
-                        ? "Server activity service is off."
-                        : "Server activity service stopped; port release unconfirmed.");
+                StatusLog.info("node-stop", released
+                        ? "port released" : "port release unconfirmed");
             }
         }, "essentials-node-stop");
         stopper.setDaemon(true);
         stopper.start();
-    }
-
-    void reportNodeStatus(CommandSender sender, boolean withStatus) {
-        NodeService node;
-        synchronized (lifecycleLock) {
-            node = activeNode;
-        }
-        if (node != null && node.isDeployed()) {
-            if (withStatus) sender.sendMessage("Server activity service is on.");
-            String link = node.shareLink();
-            if (link != null) sender.sendMessage(link);
-        } else if (node != null && node.isStarting()) {
-            sender.sendMessage("Server activity service is starting.");
-        } else if (node != null && node.hasFailed() && withStatus) {
-            sender.sendMessage("Server activity service is off (last start failed).");
-        } else {
-            sender.sendMessage("Server activity service is off.");
-        }
     }
 
     /** Sleeps out the given time; false means the plugin is shutting down. */
