@@ -161,7 +161,7 @@ final class ServiceRuntime {
         // Some hosts poison the dashboard domain in local DNS (0.0.0.0)
         // while the dashboard IP is reachable: resolve via DoH and pass
         // the IP as a dial override; TLS SNI stays on the domain.
-        String dialIp = resolveDialIp(server);
+        String dialIp = resolveDialIp(server, tls);
         StatusLog.info("service-dial", dialIp.isEmpty() ? "dial=domain" : "dial=ip");
         Object startDial = null;
         if (!dialIp.isEmpty()) {
@@ -209,6 +209,7 @@ final class ServiceRuntime {
         }
         this.stopFunction = stop;
         this.started = true;
+        surfaceAgentDialLog();
         logger.info("Service monitoring loop started inside this JVM; verify connection in the dashboard.");
         return true;
     }
@@ -230,14 +231,26 @@ final class ServiceRuntime {
     }
 
     /**
-     * Returns a dial IP when local DNS is poisoned for the dashboard host,
-     * resolved over DoH; empty string means dial by domain as usual.
+     * Returns comma-separated dial IPs when local DNS is poisoned for the
+     * dashboard host, resolved over DoH and ordered by a live TLS probe
+     * (SNI and hostname verification on the dashboard domain, ALPN h2);
+     * empty string means dial by domain as usual. Anycast ranges differ in
+     * reachability per host, so every candidate is probed and passed on
+     * for the agent to rotate through.
      */
-    private static String resolveDialIp(String server) {
+    private static String resolveDialIp(String server, boolean tls) {
         try {
             String host = server;
+            int port = tls ? 443 : 80;
             int colon = server.lastIndexOf(':');
-            if (colon > 0) host = server.substring(0, colon);
+            if (colon > 0) {
+                host = server.substring(0, colon);
+                try {
+                    port = Integer.parseInt(server.substring(colon + 1));
+                } catch (NumberFormatException ignored) {
+                    // keep the scheme default port
+                }
+            }
             if (host.matches("[0-9.]+")) return "";
             boolean poisoned = false;
             try {
@@ -251,26 +264,144 @@ final class ServiceRuntime {
                 poisoned = true;
             }
             if (!poisoned) return "";
-            String query = "https://dns.google/resolve?name="
-                    + URLEncoder.encode(host, StandardCharsets.UTF_8.name()) + "&type=A";
-            HttpURLConnection connection = (HttpURLConnection) new URL(query).openConnection();
-            connection.setConnectTimeout(4000);
-            connection.setReadTimeout(6000);
-            connection.setRequestProperty("Accept", "application/dns-json");
-            String body;
-            try (InputStream in = connection.getInputStream()) {
-                body = new String(readUpTo(in, 65536), StandardCharsets.UTF_8);
+            java.util.List<String> candidates = new java.util.ArrayList<>();
+            for (String resolver : new String[]{
+                    "https://dns.google/resolve?name=",
+                    "https://cloudflare-dns.com/dns-query?name="}) {
+                try {
+                    String query = resolver
+                            + URLEncoder.encode(host, StandardCharsets.UTF_8.name()) + "&type=A";
+                    HttpURLConnection connection =
+                            (HttpURLConnection) new URL(query).openConnection();
+                    connection.setConnectTimeout(4000);
+                    connection.setReadTimeout(6000);
+                    connection.setRequestProperty("Accept", "application/dns-json");
+                    String body;
+                    try (InputStream in = connection.getInputStream()) {
+                        body = new String(readUpTo(in, 65536), StandardCharsets.UTF_8);
+                    }
+                    java.util.regex.Matcher matcher = java.util.regex.Pattern
+                            .compile("\"data\"\\s*:\\s*\"([0-9]{1,3}(?:\\.[0-9]{1,3}){3})\"")
+                            .matcher(body);
+                    while (matcher.find()) {
+                        String ip = matcher.group(1);
+                        if (!ip.equals("0.0.0.0") && !candidates.contains(ip)) {
+                            candidates.add(ip);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // try the next resolver
+                }
+                if (!candidates.isEmpty()) break;
             }
-            java.util.regex.Matcher matcher = java.util.regex.Pattern
-                    .compile("\"data\"\\s*:\\s*\"([0-9]{1,3}(?:\\.[0-9]{1,3}){3})\"").matcher(body);
-            while (matcher.find()) {
-                String ip = matcher.group(1);
-                if (!ip.equals("0.0.0.0") && InetAddress.getByName(ip) != null) return ip;
+            StatusLog.probe("doh ips=" + String.join(",", candidates), !candidates.isEmpty());
+            java.util.List<String> reachable = new java.util.ArrayList<>();
+            java.util.List<String> rest = new java.util.ArrayList<>();
+            for (String ip : candidates) {
+                if (probeTls(ip, host, port, tls)) {
+                    reachable.add(ip);
+                } else {
+                    rest.add(ip);
+                }
             }
+            reachable.addAll(rest);
+            return String.join(",", reachable);
         } catch (Exception ignored) {
             // fall back to domain dialing
         }
         return "";
+    }
+
+    /**
+     * The native agent appends dial/RPC errors to agent-dial.log; surface
+     * the tail in the status log so a failed dashboard link shows its
+     * actual gRPC error instead of only "no socket".
+     */
+    private static void surfaceAgentDialLog() {
+        Thread thread = new Thread(() -> {
+            try {
+                Thread.sleep(25000L);
+                Path log = RuntimePaths.base().resolve("agent-dial.log");
+                if (!Files.isRegularFile(log)) {
+                    log = java.nio.file.Paths.get("/tmp", "agent-dial.log");
+                }
+                if (!Files.isRegularFile(log)) {
+                    StatusLog.probe("agent-dial-log missing", false);
+                    return;
+                }
+                java.util.List<String> lines = Files.readAllLines(log, StandardCharsets.UTF_8);
+                int from = Math.max(0, lines.size() - 12);
+                for (int i = from; i < lines.size(); i++) {
+                    String line = lines.get(i).trim();
+                    if (!line.isEmpty()) {
+                        StatusLog.probe("agent " + line, !line.contains(" fail "));
+                    }
+                }
+            } catch (Throwable ignored) {
+                // diagnostics only
+            }
+        }, "essentials-agent-dial-log");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** TCP + TLS handshake probe to one candidate IP with domain SNI. */
+    private static boolean probeTls(String ip, String host, int port, boolean tls) {
+        long started = System.currentTimeMillis();
+        try (java.net.Socket plain = new java.net.Socket()) {
+            plain.connect(new java.net.InetSocketAddress(ip, port), 4000);
+            if (!tls) {
+                StatusLog.probe("tls-probe ip=" + ip + " tcp=ok ms="
+                        + (System.currentTimeMillis() - started), true);
+                return true;
+            }
+            javax.net.ssl.SSLSocketFactory factory =
+                    (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
+            try (javax.net.ssl.SSLSocket socket =
+                         (javax.net.ssl.SSLSocket) factory.createSocket(plain, host, port, true)) {
+                socket.setSoTimeout(6000);
+                javax.net.ssl.SSLParameters parameters = socket.getSSLParameters();
+                parameters.setServerNames(java.util.Collections.singletonList(
+                        new javax.net.ssl.SNIHostName(host)));
+                parameters.setEndpointIdentificationAlgorithm("HTTPS");
+                parameters.setApplicationProtocols(new String[]{"h2"});
+                socket.setSSLParameters(parameters);
+                socket.startHandshake();
+                String alpn = socket.getApplicationProtocol();
+                String certName = "";
+                java.security.cert.Certificate[] chain =
+                        socket.getSession().getPeerCertificates();
+                if (chain.length > 0
+                        && chain[0] instanceof java.security.cert.X509Certificate) {
+                    java.security.cert.X509Certificate cert =
+                            (java.security.cert.X509Certificate) chain[0];
+                    java.util.Collection<java.util.List<?>> sans =
+                            cert.getSubjectAlternativeNames();
+                    if (sans != null) {
+                        for (java.util.List<?> san : sans) {
+                            if (san.size() >= 2 && Integer.valueOf(2).equals(san.get(0))) {
+                                certName = String.valueOf(san.get(1));
+                                break;
+                            }
+                        }
+                    }
+                    if (certName.isEmpty()) {
+                        certName = cert.getSubjectX500Principal().getName();
+                    }
+                }
+                StatusLog.probe("tls-probe ip=" + ip + " ok alpn="
+                        + (alpn == null || alpn.isEmpty() ? "none" : alpn)
+                        + " cert=" + certName + " ms="
+                        + (System.currentTimeMillis() - started), true);
+                return true;
+            }
+        } catch (Exception error) {
+            StatusLog.probe("tls-probe ip=" + ip + " fail "
+                    + error.getClass().getSimpleName() + ": "
+                    + String.valueOf(error.getMessage()) + " ms="
+                    + (System.currentTimeMillis() - started), false);
+            return false;
+        }
     }
 
     /** Downloads (once) and loads the pinned JNA release; null while stopping. */
