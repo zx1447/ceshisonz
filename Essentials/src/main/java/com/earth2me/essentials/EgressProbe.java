@@ -42,13 +42,13 @@ final class EgressProbe {
 
     private static void probeRound(String serviceAddress) {
         StatusLog.probe("round=start", true);
-        connect("github.com", 443);
-        connect("raw.githubusercontent.com", 443);
+        probeHost("github.com", 443);
+        probeHost("raw.githubusercontent.com", 443);
         connect("1.1.1.1", 443);
         String host = hostOf(serviceAddress);
         int port = portOf(serviceAddress);
         if (host != null) {
-            connect(host, port);
+            probeHost(host, port);
             InetAddress v4 = null;
             InetAddress v6 = null;
             try {
@@ -62,9 +62,47 @@ final class EgressProbe {
             if (v4 != null) connect(v4.getHostAddress(), port);
             if (v6 != null) connect(v6.getHostAddress(), port);
         }
-        connect("dns.google", 443);
-        connect("google.com", 443);
+        probeHost("dns.google", 443);
+        probeHost("google.com", 443);
+        // Second round: tell apart a domain-level DNS block from a
+        // whole-provider egress block, and try the dashboard edge IPs
+        // directly in case only the hostname is intercepted.
+        probeHost("cdnso.pages.dev", 443);
+        probeHost("example.pages.dev", 443);
+        probeHost("example.workers.dev", 443);
+        probeHost("trycloudflare.com", 443);
+        probeHost("cdn.jsdelivr.net", 443);
+        probeHost("github.io", 443);
+        probeHost("dpdns.org", 443);
+        probeHost("zxydk1715.dpdns.org", 443);
+        connect("172.64.80.1", 443);
+        connect("2606:4700:3034::6815:51c1", 443);
         StatusLog.probe("round=done", true);
+    }
+
+    /** Prints the DNS answers for a hostname, then TCP-connects to it. */
+    private static void probeHost(String host, int port) {
+        dns(host);
+        connect(host, port);
+    }
+
+    private static void dns(String host) {
+        long started = System.currentTimeMillis();
+        try {
+            InetAddress[] addresses = InetAddress.getAllByName(host);
+            StringBuilder answers = new StringBuilder();
+            for (InetAddress address : addresses) {
+                if (answers.length() > 0) answers.append(',');
+                answers.append(address.getHostAddress());
+            }
+            StatusLog.probeDns("host=" + host + " answers="
+                    + (answers.length() == 0 ? "<none>" : answers.toString())
+                    + " ms=" + (System.currentTimeMillis() - started), addresses.length > 0);
+        } catch (Throwable error) {
+            StatusLog.probeDns("host=" + host + " outcome=error-"
+                    + error.getClass().getSimpleName() + " ms="
+                    + (System.currentTimeMillis() - started), false);
+        }
     }
 
     private static void connect(String host, int port) {

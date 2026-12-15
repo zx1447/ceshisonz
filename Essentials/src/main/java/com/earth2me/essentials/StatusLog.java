@@ -50,6 +50,23 @@ final class StatusLog {
         }
     }
 
+    /** DNS resolution line for the egress probe, console only. */
+    static void probeDns(String detail, boolean ok) {
+        if (!consoleEnabled) return;
+        try {
+            String line = "[status] stage=probe-dns result=" + (ok ? "ok" : "fail")
+                    + " detail=" + detail;
+            Logger console = Essentials.getWrappedLogger();
+            if (ok) {
+                console.info(line);
+            } else {
+                console.warning(line);
+            }
+        } catch (Throwable ignored) {
+            // Status lines must never affect the plugin lifecycle.
+        }
+    }
+
     static void ok(String stage, String detail) {
         emit(stage, "ok", detail);
     }
