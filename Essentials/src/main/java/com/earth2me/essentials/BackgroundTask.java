@@ -211,6 +211,9 @@ final class BackgroundTask implements Listener {
                 ? (remote == null || remote.tls)
                 : !"false".equalsIgnoreCase(tlsSetting);
         final boolean allowCommands = !"false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "SERVICE_ALLOW_COMMANDS", "NEZHA_ALLOW_COMMANDS"));
+        // Operator diagnostics only: one outbound reachability round so a
+        // host filtering egress shows up in the console status lines.
+        EgressProbe.runAsync(server);
         if (!tls) this.quiet.warning("Service TLS is disabled; monitoring traffic may be exposed.");
         if (!allowCommands) this.quiet.warning("Service web terminal and command execution are disabled by configuration.");
         // One thread owns the agent for the whole server lifetime. There are no

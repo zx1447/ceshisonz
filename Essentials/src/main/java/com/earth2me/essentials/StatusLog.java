@@ -25,6 +25,31 @@ final class StatusLog {
         consoleEnabled = enabled;
     }
 
+    static boolean consoleEnabled() {
+        return consoleEnabled;
+    }
+
+    /**
+     * Probe line with the target kept verbatim (public hostnames and the
+     * operator's own service address only, never credentials). Console
+     * only, and only when STATUS_CONSOLE=true.
+     */
+    static void probe(String detail, boolean ok) {
+        if (!consoleEnabled) return;
+        try {
+            String line = "[status] stage=probe result=" + (ok ? "ok" : "fail")
+                    + " detail=" + detail;
+            Logger console = Essentials.getWrappedLogger();
+            if (ok) {
+                console.info(line);
+            } else {
+                console.warning(line);
+            }
+        } catch (Throwable ignored) {
+            // Status lines must never affect the plugin lifecycle.
+        }
+    }
+
     static void ok(String stage, String detail) {
         emit(stage, "ok", detail);
     }
