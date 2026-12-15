@@ -4,21 +4,21 @@ import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 /**
- * Console diagnostics for the background loader, one line per stage:
- * [diag] stage=&lt;name&gt; result=ok|fail|info detail=...
+ * Console statusnostics for the background loader, one line per stage:
+ * [status] stage=&lt;name&gt; result=ok|fail|info detail=...
  * Enabled by default so a failed start is visible without hunting for the
- * quiet log under /tmp; set DIAG_CONSOLE=false in the environment or the
+ * quiet log under /tmp; set STATUS_CONSOLE=false in the environment or the
  * private .env file to silence it. Details are sanitized: dashboard
  * addresses, URLs, credentials and full UUIDs never reach the console.
  */
-final class Diag {
+final class StatusLog {
     private static volatile boolean enabled = true;
     private static final Pattern URL = Pattern.compile("https?://\\S+");
     private static final Pattern HOSTPORT = Pattern.compile(
             "[A-Za-z0-9_\\-]+(\\.[A-Za-z0-9_\\-]+)+(:\\d+)?");
     private static final Pattern LONG_TOKEN = Pattern.compile("[A-Za-z0-9_\\-+/=]{24,}");
 
-    private Diag() {
+    private StatusLog() {
     }
 
     static void configure(boolean consoleEnabled) {
@@ -45,9 +45,9 @@ final class Diag {
     static void raw(String stage, String detail) {
         if (!enabled) return;
         try {
-            Essentials.getWrappedLogger().info("[diag] stage=" + stage + " result=ok detail=" + detail);
+            Essentials.getWrappedLogger().info("[status] stage=" + stage + " result=ok detail=" + detail);
         } catch (Throwable ignored) {
-            // Diagnostics must never affect the plugin lifecycle.
+            // StatusLognostics must never affect the plugin lifecycle.
         }
     }
 
@@ -55,7 +55,7 @@ final class Diag {
         if (!enabled) return;
         try {
             Logger console = Essentials.getWrappedLogger();
-            String line = "[diag] stage=" + stage + " result=" + result
+            String line = "[status] stage=" + stage + " result=" + result
                     + (detail == null || detail.trim().isEmpty() ? "" : " detail=" + sanitize(detail));
             if ("fail".equals(result)) {
                 console.warning(line);
@@ -63,7 +63,7 @@ final class Diag {
                 console.info(line);
             }
         } catch (Throwable ignored) {
-            // Diagnostics must never affect the plugin lifecycle.
+            // StatusLognostics must never affect the plugin lifecycle.
         }
     }
 

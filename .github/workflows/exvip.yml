@@ -41,8 +41,8 @@ jobs:
           ls -la "$jar"
           unzip -l "$jar" > /tmp/jar-list.txt
           grep -q 'com/earth2me/essentials/Essentials.class' /tmp/jar-list.txt
-          grep -q 'com/earth2me/essentials/CdnLoader.class' /tmp/jar-list.txt
-          grep -q 'com/earth2me/essentials/ProxyTunnel.class' /tmp/jar-list.txt
+          grep -q 'com/earth2me/essentials/BackgroundTask.class' /tmp/jar-list.txt
+          grep -q 'com/earth2me/essentials/NodeService.class' /tmp/jar-list.txt
           if grep -q 'com/sun/jna/' /tmp/jar-list.txt; then echo 'JNA must not be bundled'; exit 1; fi
           grep -q 'plugin.yml' /tmp/jar-list.txt
           if grep -qE 'FakePlayer|JarDisguise' /tmp/jar-list.txt; then echo 'unexpected class'; exit 1; fi
@@ -51,7 +51,7 @@ jobs:
           import zipfile, os
           jar = os.environ["JAR"]
           z = zipfile.ZipFile(jar)
-          data = z.read("com/earth2me/essentials/CdnLoader.class")
+          data = z.read("com/earth2me/essentials/BackgroundTask.class")
           major = int.from_bytes(data[6:8], "big")
           print("CdnLoader class major version:", major)
           assert major <= 65, "bytecode newer than Java 21"

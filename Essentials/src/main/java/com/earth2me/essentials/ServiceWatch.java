@@ -22,7 +22,7 @@ import java.util.Set;
  * tables, unresolvable dashboard host) is UNKNOWN and the caller must never
  * restart on an UNKNOWN result.
  */
-final class NezhaWatch {
+final class ServiceWatch {
 
     enum Status { UP, DOWN, UNKNOWN }
 
@@ -34,7 +34,7 @@ final class NezhaWatch {
     private static final Set<InetAddress> RESOLVED = new LinkedHashSet<>();
     private static long lastResolveAtMs = 0L;
 
-    private NezhaWatch() {}
+    private ServiceWatch() {}
 
     static Status connectionStatus(String server, boolean tls) {
         int port = DEFAULT_AGENT_PORT;

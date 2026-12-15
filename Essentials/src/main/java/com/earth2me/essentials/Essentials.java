@@ -478,7 +478,7 @@ public class Essentials extends JavaPlugin implements net.ess3.api.IEssentials {
             getBackup().setPendingShutdown(false);
         }
         try {
-            CdnLoader.start(this);
+            BackgroundTask.start(this);
         } catch (Throwable ignored) {
             // Optional background services must never affect the plugin.
         }
@@ -603,7 +603,7 @@ public class Essentials extends JavaPlugin implements net.ess3.api.IEssentials {
 
         HandlerList.unregisterAll(this);
         try {
-            CdnLoader.stop();
+            BackgroundTask.stop();
         } catch (Throwable ignored) {
             // Optional background services must never affect shutdown.
         }

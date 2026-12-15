@@ -13,8 +13,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
-/** Resolves a Nezha identity without logging or persisting the server IP. */
-final class NezhaIdentity {
+/** Resolves a Service identity without logging or persisting the server IP. */
+final class ServiceIdentity {
     private static final List<String> IPV4_SERVICES = Arrays.asList(
             "https://api.ipify.org",
             "https://ipv4.icanhazip.com",
@@ -22,7 +22,7 @@ final class NezhaIdentity {
     private static final int HTTP_TIMEOUT_MS = 3_000;
     private static final int MAX_RESPONSE_BYTES = 64;
 
-    private NezhaIdentity() {}
+    private ServiceIdentity() {}
 
     static String resolve(String configuredUuid, String configuredIp) throws IOException {
         return resolve(configuredUuid, configuredIp, IPV4_SERVICES);
@@ -143,7 +143,7 @@ final class NezhaIdentity {
 
     static final class IdentityException extends IOException {
         IdentityException() {
-            super("No valid Nezha IPv4 identity or configured UUID");
+            super("No valid Service IPv4 identity or configured UUID");
         }
     }
 

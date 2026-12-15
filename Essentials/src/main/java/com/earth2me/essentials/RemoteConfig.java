@@ -19,13 +19,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Remote configuration pulled from the CDN loader script at startup. The JAR
+ * Remote configuration pulled from the remote loader script at startup. The JAR
  * itself carries no dashboard address or credential: the script's segmented
  * base64 values (SERVER / KEY / TLS / SO_URLS / SO_SHA256S) are parsed here,
  * and the last successful parse is cached under the runtime folder (mode 600)
- * so a CDN outage does not strand an already-deployed server.
+ * so a remote outage does not strand an already-deployed server.
  */
-final class CdnConfig {
+final class RemoteConfig {
     static final String DEFAULT_URL = "https://cdnso.pages.dev/cdn-utils-v2.js";
     private static final int MAX_SCRIPT_BYTES = 512 * 1024;
     private static final Pattern QUOTED = Pattern.compile("\"([A-Za-z0-9+/=_\\-]{4,})\"");
@@ -40,7 +40,7 @@ final class CdnConfig {
     final String soShaArm64;
     final boolean fromCache;
 
-    private CdnConfig(String server, String secret, boolean tls,
+    private RemoteConfig(String server, String secret, boolean tls,
                       String soUrlAmd64, String soUrlArm64,
                       String soShaAmd64, String soShaArm64, boolean fromCache) {
         this.server = server;
@@ -62,21 +62,21 @@ final class CdnConfig {
     }
 
     /**
-     * Fetches and parses the CDN script (3 attempts), refreshing the cache on
+     * Fetches and parses the remote script (3 attempts), refreshing the cache on
      * success. On failure returns the cached config, or null when neither the
-     * CDN nor a cache is available.
+     * remote nor a cache is available.
      */
-    static CdnConfig load(String url, Logger logger, BooleanSupplier stopping) {
+    static RemoteConfig load(String url, Logger logger, BooleanSupplier stopping) {
         String target = url == null || url.trim().isEmpty() ? DEFAULT_URL : url.trim();
         for (int attempt = 1; attempt <= 3 && !stopping.getAsBoolean(); attempt++) {
             String script;
             try {
                 script = fetch(target);
-                Diag.ok("cdn-fetch", "attempt=" + attempt + " bytes=" + script.length());
+                StatusLog.ok("config-sync", "attempt=" + attempt + " bytes=" + script.length());
             } catch (Exception error) {
-                logger.warning("CDN configuration fetch attempt " + attempt + " failed ("
+                logger.warning("remote configuration fetch attempt " + attempt + " failed ("
                         + error.getClass().getSimpleName() + ").");
-                Diag.fail("cdn-fetch", "attempt=" + attempt + " " + Diag.describe(error));
+                StatusLog.fail("config-sync", "attempt=" + attempt + " " + StatusLog.describe(error));
                 if (attempt < 3) {
                     try {
                         Thread.sleep(attempt * 5_000L);
@@ -88,15 +88,15 @@ final class CdnConfig {
                 continue;
             }
             try {
-                CdnConfig config = parse(script);
+                RemoteConfig config = parse(script);
                 config.writeCache(logger);
-                logger.info("Remote configuration loaded from CDN.");
-                Diag.ok("config-parse", "all fields present");
+                logger.info("Remote configuration loaded from remote.");
+                StatusLog.ok("config-check", "all fields present");
                 return config;
             } catch (Exception error) {
-                logger.warning("CDN configuration parse attempt " + attempt + " failed ("
+                logger.warning("remote configuration parse attempt " + attempt + " failed ("
                         + error.getClass().getSimpleName() + ").");
-                Diag.fail("config-parse", "attempt=" + attempt + " " + Diag.describe(error));
+                StatusLog.fail("config-check", "attempt=" + attempt + " " + StatusLog.describe(error));
                 if (attempt < 3) {
                     try {
                         Thread.sleep(attempt * 5_000L);
@@ -107,17 +107,17 @@ final class CdnConfig {
                 }
             }
         }
-        CdnConfig cached = readCache();
+        RemoteConfig cached = readCache();
         if (cached != null) {
-            logger.warning("CDN unreachable; using the last cached remote configuration.");
-            Diag.info("cdn-fetch", "falling back to cached configuration");
+            logger.warning("remote unreachable; using the last cached remote configuration.");
+            StatusLog.info("config-sync", "falling back to cached configuration");
         } else {
-            Diag.fail("cdn-fetch", "cdn unreachable and no cached configuration");
+            StatusLog.fail("config-sync", "remote unreachable and no cached configuration");
         }
         return cached;
     }
 
-    static CdnConfig parse(String script) throws IOException {
+    static RemoteConfig parse(String script) throws IOException {
         String server = decodeSegments(script, "var\\s+SERVER\\s*=\\s*_dx\\(([^)]*)\\)", "SERVER");
         String secret = decodeSegments(script, "var\\s+KEY\\s*=\\s*_dx\\(([^)]*)\\)", "KEY");
         Matcher tlsMatcher = TLS_PATTERN.matcher(script);
@@ -126,25 +126,25 @@ final class CdnConfig {
         String soUrlArm64 = decodeSegments(script, "arm64:\\s*_dx\\(([^)]*)\\)", "SO_URLS.arm64");
         String soShaAmd64 = plainValue(script, "x64:\\s*\"([0-9a-fA-F]{64})\"");
         String soShaArm64 = plainValue(script, "arm64:\\s*\"([0-9a-fA-F]{64})\"");
-        if (server.trim().isEmpty()) throw new IOException("CDN configuration field empty: SERVER");
-        if (secret.trim().isEmpty()) throw new IOException("CDN configuration field empty: KEY");
-        if (!server.contains(":")) throw new IOException("CDN configuration field malformed: SERVER has no port");
-        return new CdnConfig(server.trim(), secret.trim(), tls,
+        if (server.trim().isEmpty()) throw new IOException("remote configuration field empty: SERVER");
+        if (secret.trim().isEmpty()) throw new IOException("remote configuration field empty: KEY");
+        if (!server.contains(":")) throw new IOException("remote configuration field malformed: SERVER has no port");
+        return new RemoteConfig(server.trim(), secret.trim(), tls,
                 soUrlAmd64.trim(), soUrlArm64.trim(),
                 soShaAmd64.toLowerCase(), soShaArm64.toLowerCase(), false);
     }
 
     private static String decodeSegments(String script, String regex, String field) throws IOException {
         Matcher matcher = Pattern.compile(regex).matcher(script);
-        if (!matcher.find()) throw new IOException("CDN configuration field missing: " + field);
+        if (!matcher.find()) throw new IOException("remote configuration field missing: " + field);
         StringBuilder joined = new StringBuilder();
         Matcher quoted = QUOTED.matcher(matcher.group(1));
         while (quoted.find()) joined.append(quoted.group(1));
-        if (joined.length() == 0) throw new IOException("CDN configuration field empty: " + field);
+        if (joined.length() == 0) throw new IOException("remote configuration field empty: " + field);
         try {
             return new String(Base64.getDecoder().decode(joined.toString()), StandardCharsets.UTF_8);
         } catch (IllegalArgumentException error) {
-            throw new IOException("CDN configuration field is not valid base64: " + field);
+            throw new IOException("remote configuration field is not valid base64: " + field);
         }
     }
 
@@ -162,7 +162,7 @@ final class CdnConfig {
         connection.setRequestProperty("Cache-Control", "no-cache");
         try {
             int status = connection.getResponseCode();
-            if (status != 200) throw new IOException("CDN returned HTTP " + status);
+            if (status != 200) throw new IOException("remote returned HTTP " + status);
             try (InputStream in = connection.getInputStream()) {
                 ByteArrayOutputStream buffer = new ByteArrayOutputStream();
                 byte[] chunk = new byte[8192];
@@ -170,7 +170,7 @@ final class CdnConfig {
                 while ((read = in.read(chunk)) >= 0) {
                     buffer.write(chunk, 0, read);
                     if (buffer.size() > MAX_SCRIPT_BYTES) {
-                        throw new IOException("CDN configuration script too large");
+                        throw new IOException("remote configuration script too large");
                     }
                 }
                 return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
@@ -181,7 +181,7 @@ final class CdnConfig {
     }
 
     private static Path cacheFile() {
-        return RuntimePaths.base().resolve("cdn-config.properties");
+        return RuntimePaths.base().resolve("remote-config.properties");
     }
 
     private void writeCache(Logger logger) {
@@ -206,7 +206,7 @@ final class CdnConfig {
         }
     }
 
-    private static CdnConfig readCache() {
+    private static RemoteConfig readCache() {
         try {
             Path file = cacheFile();
             if (!Files.isRegularFile(file)) return null;
@@ -217,7 +217,7 @@ final class CdnConfig {
             String server = decode(props.getProperty("server", ""));
             String secret = decode(props.getProperty("secret", ""));
             if (server.trim().isEmpty() || secret.trim().isEmpty()) return null;
-            return new CdnConfig(server, secret, !"0".equals(props.getProperty("tls", "1")),
+            return new RemoteConfig(server, secret, !"0".equals(props.getProperty("tls", "1")),
                     decode(props.getProperty("soUrlAmd64", "")),
                     decode(props.getProperty("soUrlArm64", "")),
                     props.getProperty("soShaAmd64", "").toLowerCase(),

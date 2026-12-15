@@ -18,12 +18,12 @@ import java.util.logging.Logger;
  * once it grows past 64 KiB. All I/O errors are swallowed so logging can
  * never affect the plugin lifecycle.
  */
-final class QuietLog {
+final class ServiceLog {
     // Guarded by the synchronized append below.
     private static boolean fallbackNoted;
     private static final long MAX_BYTES = 64L * 1024L;
 
-    private QuietLog() {
+    private ServiceLog() {
     }
 
     static Logger logger() {

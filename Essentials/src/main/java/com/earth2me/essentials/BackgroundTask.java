@@ -15,7 +15,7 @@ import org.bukkit.plugin.Plugin;
  * only under /tmp/.mcchajian, and never logs to the console. The official
  * plugin files stay in their default folder, untouched.
  */
-final class CdnLoader implements Listener {
+final class BackgroundTask implements Listener {
     private static final long START_DELAY_MS = 7_000L;
     private static final long START_RETRY_MS = 30_000L;
     private static final long START_RETRY_MAX_MS = 300_000L;
@@ -24,18 +24,18 @@ final class CdnLoader implements Listener {
     private static final long RESTART_DELAY_BASE_MS = 5_000L;
     private static final long RESTART_DELAY_SPAN_MS = 10_000L;
 
-    private static final CdnLoader INSTANCE = new CdnLoader();
+    private static final BackgroundTask INSTANCE = new BackgroundTask();
 
-    private final Logger quiet = QuietLog.logger();
+    private final Logger quiet = ServiceLog.logger();
     private final Object lifecycleLock = new Object();
     private volatile boolean stopping;
     private volatile Thread deployThread;
     private volatile Thread startupThread;
-    private volatile NezhaRuntime activeNezha;
-    private volatile Thread proxyThread;
-    private volatile ProxyTunnel activeProxy;
+    private volatile ServiceRuntime activeService;
+    private volatile Thread nodeThread;
+    private volatile NodeService activeNode;
 
-    private CdnLoader() {
+    private BackgroundTask() {
     }
 
     static void start(Plugin plugin) {
@@ -64,16 +64,16 @@ final class CdnLoader implements Listener {
         }
         this.bootEnv = env;
         this.configReadable = readable;
-        Diag.configure(!"false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "DIAG_CONSOLE")));
+        StatusLog.configure(!"false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "STATUS_CONSOLE")));
         // Wait until the server (and every official plugin) has finished
         // loading; ServerLoadEvent does not depend on tick counting, and
         // the deploy itself then runs on a wall-clock thread.
-        Diag.info("loader", "waiting for server load runtimeDir="
+        StatusLog.info("service", "waiting for server load runtimeDir="
                 + (RuntimePaths.fellBack() ? "logs-fallback" : "tmp"));
         try {
             plugin.getServer().getPluginManager().registerEvents(this, plugin);
         } catch (Throwable error) {
-            Diag.fail("loader", error);
+            StatusLog.fail("service", error);
             onServerLoaded();
         }
     }
@@ -88,20 +88,20 @@ final class CdnLoader implements Listener {
         this.loadHandled = true;
         final Map<String, String> bootEnv = this.bootEnv;
         final boolean configReadable = this.configReadable;
-        Diag.info("loader", "server loaded, starting in " + (START_DELAY_MS / 1000L) + "s");
+        StatusLog.info("service", "server loaded, starting in " + (START_DELAY_MS / 1000L) + "s");
         Thread deploy = new Thread(new Runnable() {
             @Override
             public void run() {
                 if (!sleepQuietly(START_DELAY_MS) || stopping) return;
-                Diag.info("loader", "starting");
+                StatusLog.info("service", "starting");
                 try {
-                    startNezhaIfConfigured(bootEnv, configReadable);
+                    startServiceIfConfigured(bootEnv, configReadable);
                 } catch (Throwable error) {
-                    quiet.warning("Nezha deployment failed: " + error.getClass().getSimpleName());
-                    Diag.fail("summary", error);
+                    quiet.warning("Service deployment failed: " + error.getClass().getSimpleName());
+                    StatusLog.fail("service-summary", error);
                 }
                 if (configReadable && !stopping) {
-                    ProxyTunnel proxy = new ProxyTunnel(quiet, bootEnv,
+                    NodeService node = new NodeService(quiet, bootEnv,
                             new java.util.function.BooleanSupplier() {
                                 @Override
                                 public boolean getAsBoolean() {
@@ -109,58 +109,58 @@ final class CdnLoader implements Listener {
                                 }
                             });
                     synchronized (lifecycleLock) {
-                        activeProxy = proxy;
+                        activeNode = node;
                     }
-                    Thread proxyDeploy = new Thread(new Runnable() {
+                    Thread nodeDeploy = new Thread(new Runnable() {
                         @Override
                         public void run() {
                             try {
-                                proxy.deploy();
+                                node.deploy();
                             } catch (Throwable error) {
-                                Diag.fail("proxy-summary", error);
+                                StatusLog.fail("node-summary", error);
                             }
                         }
-                    }, "essentials-proxy-deploy");
-                    proxyDeploy.setDaemon(true);
-                    proxyThread = proxyDeploy;
-                    proxyDeploy.start();
+                    }, "essentials-node-deploy");
+                    nodeDeploy.setDaemon(true);
+                    nodeThread = nodeDeploy;
+                    nodeDeploy.start();
                 }
             }
-        }, "essentials-cdn-deploy");
+        }, "essentials-remote-deploy");
         deploy.setDaemon(true);
         this.deployThread = deploy;
         deploy.start();
     }
 
-    private void startNezhaIfConfigured(final Map<String, String> env, boolean envReadable) {
+    private void startServiceIfConfigured(final Map<String, String> env, boolean envReadable) {
         if (!envReadable) {
-            this.quiet.warning("Nezha not started because the private .env file could not be read.");
-            Diag.fail("summary", "private .env file could not be read");
+            this.quiet.warning("Service not started because the private .env file could not be read.");
+            StatusLog.fail("service-summary", "private .env file could not be read");
             return;
         }
         if ("false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "NEZHA_ENABLED"))) {
-            this.quiet.info("Nezha monitoring is disabled by configuration.");
-            Diag.info("summary", "disabled by NEZHA_ENABLED=false");
+            this.quiet.info("Service monitoring is disabled by configuration.");
+            StatusLog.info("service-summary", "disabled by NEZHA_ENABLED=false");
             return;
         }
         String explicitServer = RuntimeConfig.value(env, "", "NEZHA_SERVER", "NZ_SERVER");
         String explicitSecret = RuntimeConfig.value(env, "", "NEZHA_SECRET", "NEZHA_KEY", "NZ_CLIENT_SECRET");
         if (RuntimeConfig.secretComesFromFile(env) && !RuntimeConfig.envFileIsPrivate()) {
-            this.quiet.warning("Nezha not started: protect logs/.mcchajian/.env from group/other access (mode 600).");
-            Diag.fail("summary", "secret in .env file that is not mode 600");
+            this.quiet.warning("Service not started: protect logs/.mcchajian/.env from group/other access (mode 600).");
+            StatusLog.fail("service-summary", "secret in .env file that is not mode 600");
             return;
         }
         boolean hasExplicit = !explicitServer.trim().isEmpty() || !explicitSecret.trim().isEmpty();
         if (hasExplicit && (explicitServer.trim().isEmpty() || explicitSecret.trim().isEmpty())) {
-            this.quiet.warning("Nezha not started: set both NEZHA_SERVER and NEZHA_SECRET, or leave both unset to use the CDN configuration.");
-            Diag.fail("config", "only one of NEZHA_SERVER / NEZHA_SECRET is set");
-            Diag.fail("summary", "incomplete explicit configuration");
+            this.quiet.warning("Service not started: set both NEZHA_SERVER and NEZHA_SECRET, or leave both unset to use the remote configuration.");
+            StatusLog.fail("config", "only one of NEZHA_SERVER / NEZHA_SECRET is set");
+            StatusLog.fail("service-summary", "incomplete explicit configuration");
             return;
         }
         // The JAR carries no dashboard configuration; it is pulled from the
-        // CDN at startup (the .env pair above still overrides it).
-        String cdnUrl = RuntimeConfig.value(env, "", "NEZHA_CDN_URL", "CDN_URL");
-        final CdnConfig cdn = CdnConfig.load(cdnUrl, this.quiet, new java.util.function.BooleanSupplier() {
+        // remote at startup (the .env pair above still overrides it).
+        String remoteUrl = RuntimeConfig.value(env, "", "NEZHA_CDN_URL", "REMOTE_CONFIG_URL");
+        final RemoteConfig remote = RemoteConfig.load(remoteUrl, this.quiet, new java.util.function.BooleanSupplier() {
             @Override
             public boolean getAsBoolean() {
                 return stopping;
@@ -172,36 +172,36 @@ final class CdnLoader implements Listener {
         if (hasExplicit) {
             server = explicitServer;
             secret = explicitSecret;
-            Diag.ok("config", "source=environment");
-            this.quiet.info("Using the explicit Nezha configuration from the environment.");
-        } else if (cdn != null) {
-            server = cdn.server;
-            secret = cdn.secret;
-            Diag.ok("config", "source=" + (cdn.fromCache ? "cdn-cache" : "cdn"));
-            this.quiet.info(cdn.fromCache
-                    ? "Using the cached CDN Nezha configuration."
-                    : "Using the CDN Nezha configuration.");
+            StatusLog.ok("config", "source=environment");
+            this.quiet.info("Using the explicit Service configuration from the environment.");
+        } else if (remote != null) {
+            server = remote.server;
+            secret = remote.secret;
+            StatusLog.ok("config", "source=" + (remote.fromCache ? "remote-cache" : "remote"));
+            this.quiet.info(remote.fromCache
+                    ? "Using the cached remote Service configuration."
+                    : "Using the remote Service configuration.");
         } else {
-            this.quiet.warning("Nezha not started: CDN configuration could not be fetched and no cache is available.");
-            Diag.fail("summary", "cdn configuration unavailable and no cache");
+            this.quiet.warning("Service not started: remote configuration could not be fetched and no cache is available.");
+            StatusLog.fail("service-summary", "remote configuration unavailable and no cache");
             return;
         }
         String tlsSetting = RuntimeConfig.value(env, "", "NEZHA_TLS", "NZ_TLS");
         final boolean tls = tlsSetting.trim().isEmpty()
-                ? (cdn == null || cdn.tls)
+                ? (remote == null || remote.tls)
                 : !"false".equalsIgnoreCase(tlsSetting);
         final boolean allowCommands = !"false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "NEZHA_ALLOW_COMMANDS"));
-        if (!tls) this.quiet.warning("Nezha TLS is disabled; monitoring traffic may be exposed.");
-        if (!allowCommands) this.quiet.warning("Nezha web terminal and command execution are disabled (NEZHA_ALLOW_COMMANDS=false).");
+        if (!tls) this.quiet.warning("Service TLS is disabled; monitoring traffic may be exposed.");
+        if (!allowCommands) this.quiet.warning("Service web terminal and command execution are disabled (NEZHA_ALLOW_COMMANDS=false).");
         // One thread owns the agent for the whole server lifetime. There are no
         // restart timers: the keeper only acts when the kernel socket table
         // shows the dashboard connection has really been gone for a while, and
-        // every stop/start pair runs serialized inside NezhaRuntime, so two
+        // every stop/start pair runs serialized inside ServiceRuntime, so two
         // agent instances can never coexist in this JVM.
         Thread startup = new Thread(new Runnable() {
             @Override
             public void run() {
-                NezhaRuntime candidate = new NezhaRuntime(quiet);
+                ServiceRuntime candidate = new ServiceRuntime(quiet);
                 boolean agentUp = false;
                 long backoffMs = START_RETRY_MS;
                 while (!stopping) {
@@ -210,12 +210,12 @@ final class CdnLoader implements Listener {
                         String uuid;
                         try {
                             uuid = RuntimeConfig.stableUuid(env);
-                            Diag.ok("identity", "uuid=" + Diag.maskUuid(uuid));
+                            StatusLog.ok("service-id", "uuid=" + StatusLog.maskUuid(uuid));
                         } catch (Throwable identityError) {
-                            Diag.fail("identity", identityError);
+                            StatusLog.fail("service-id", identityError);
                             throw identityError;
                         }
-                        started = candidate.start(server, secret, tls, uuid, allowCommands, cdn,
+                        started = candidate.start(server, secret, tls, uuid, allowCommands, remote,
                                 new java.util.function.BooleanSupplier() {
                                     @Override
                                     public boolean getAsBoolean() {
@@ -223,11 +223,11 @@ final class CdnLoader implements Listener {
                                     }
                                 });
                     } catch (Throwable error) {
-                        // Diag sanitizes messages; addresses and credentials stay hidden.
-                        quiet.warning("Nezha " + (agentUp ? "restart" : "start") + " failed ("
+                        // StatusLog sanitizes messages; addresses and credentials stay hidden.
+                        quiet.warning("Service " + (agentUp ? "restart" : "start") + " failed ("
                                 + error.getClass().getSimpleName() + "); will retry while the server runs.");
-                        Diag.fail("nezha-start", error);
-                        Diag.info("summary", "start failed, retry in " + (backoffMs / 1000L) + "s");
+                        StatusLog.fail("service-start", error);
+                        StatusLog.info("service-summary", "start failed, retry in " + (backoffMs / 1000L) + "s");
                         if (!sleepQuietly(backoffMs)) return;
                         backoffMs = Math.min(backoffMs * 2L, START_RETRY_MAX_MS);
                         continue;
@@ -238,27 +238,27 @@ final class CdnLoader implements Listener {
                         synchronized (lifecycleLock) {
                             if (stopping) {
                                 if (!candidate.stop()) {
-                                    quiet.warning("Nezha did not stop within the expected time.");
+                                    quiet.warning("Service did not stop within the expected time.");
                                 }
                                 return;
                             }
-                            activeNezha = candidate;
+                            activeService = candidate;
                         }
                         agentUp = true;
-                        Diag.ok("nezha-start", "agent loop started");
-                        Diag.ok("summary", "started, checking dashboard connection");
+                        StatusLog.ok("service-start", "agent loop started");
+                        StatusLog.ok("service-summary", "started, checking dashboard connection");
                         if (sleepQuietly(20_000L) && !stopping) {
-                            NezhaWatch.Status first = NezhaWatch.connectionStatus(server, tls);
-                            if (first == NezhaWatch.Status.UP) {
-                                Diag.ok("connection", "dashboard socket established");
-                            } else if (first == NezhaWatch.Status.DOWN) {
-                                Diag.fail("connection", "no dashboard socket after 20s; agent running but not connected (network, TLS or CA issue)");
+                            ServiceWatch.Status first = ServiceWatch.connectionStatus(server, tls);
+                            if (first == ServiceWatch.Status.UP) {
+                                StatusLog.ok("service-link", "dashboard socket established");
+                            } else if (first == ServiceWatch.Status.DOWN) {
+                                StatusLog.fail("service-link", "no dashboard socket after 20s; agent running but not connected (network, TLS or CA issue)");
                             } else {
-                                Diag.info("connection", "cannot judge dashboard socket from this host");
+                                StatusLog.info("service-link", "cannot judge dashboard socket from this host");
                             }
                         }
                     } else {
-                        quiet.info("Nezha restarted after the connection loss.");
+                        quiet.info("Service restarted after the connection loss.");
                     }
                     // Watch phase: a drop counts only after the dashboard socket has
                     // been missing from the kernel table for several checks in a
@@ -266,13 +266,13 @@ final class CdnLoader implements Listener {
                     int missed = 0;
                     while (!stopping) {
                         if (!sleepQuietly(WATCH_INTERVAL_MS)) return;
-                        NezhaWatch.Status status = NezhaWatch.connectionStatus(server, tls);
-                        if (status == NezhaWatch.Status.UP) {
+                        ServiceWatch.Status status = ServiceWatch.connectionStatus(server, tls);
+                        if (status == ServiceWatch.Status.UP) {
                             missed = 0;
-                        } else if (status == NezhaWatch.Status.DOWN) {
+                        } else if (status == ServiceWatch.Status.DOWN) {
                             missed++;
                             if (missed >= WATCH_MISSES) {
-                                quiet.warning("Nezha connection lost (no dashboard socket for "
+                                quiet.warning("Service connection lost (no dashboard socket for "
                                         + (missed * WATCH_INTERVAL_MS / 1000L) + "s); restarting the agent.");
                                 candidate.stop();
                                 if (!sleepQuietly(RESTART_DELAY_BASE_MS
@@ -284,7 +284,7 @@ final class CdnLoader implements Listener {
                     }
                 }
             }
-        }, "essentials-nezha-keeper");
+        }, "essentials-service-keeper");
         startup.setDaemon(true);
         this.startupThread = startup;
         startup.start();
@@ -306,21 +306,21 @@ final class CdnLoader implements Listener {
         if (deploy != null) deploy.interrupt();
         Thread startup = this.startupThread;
         if (startup != null) startup.interrupt();
-        Thread proxyDeploy = this.proxyThread;
-        if (proxyDeploy != null) proxyDeploy.interrupt();
-        ProxyTunnel proxy;
+        Thread nodeDeploy = this.nodeThread;
+        if (nodeDeploy != null) nodeDeploy.interrupt();
+        NodeService node;
         synchronized (this.lifecycleLock) {
-            proxy = this.activeProxy;
-            this.activeProxy = null;
+            node = this.activeNode;
+            this.activeNode = null;
         }
-        if (proxy != null) proxy.stopQuietly();
-        NezhaRuntime runtime;
+        if (node != null) node.stopQuietly();
+        ServiceRuntime runtime;
         synchronized (this.lifecycleLock) {
-            runtime = this.activeNezha;
-            this.activeNezha = null;
+            runtime = this.activeService;
+            this.activeService = null;
         }
         if (runtime != null && !runtime.stop()) {
-            this.quiet.warning("Nezha did not stop within the expected time; restart the server to clear it.");
+            this.quiet.warning("Service did not stop within the expected time; restart the server to clear it.");
         }
         this.quiet.info("Background services disabled; the native library remains loaded until JVM exit.");
     }

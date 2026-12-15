@@ -21,59 +21,59 @@ import java.util.function.BooleanSupplier;
 import java.util.logging.Logger;
 
 /**
- * VLESS-WS node behind a quick tunnel, reusing the same native cores the
- * CDN proxy uses. Libraries are downloaded once into the runtime folder
+ * VLESS-WS node behind a quick link, reusing the same native cores the
+ * remote node uses. Libraries are downloaded once into the runtime folder
  * and accepted only on the pinned SHA-256 below; calls go through the
  * shared reflective JNA bridge, so nothing extra is bundled in the JAR.
  * The share link is written to node.txt under the runtime base and also
- * printed on a console diagnostic line, because /tmp is not visible from
+ * printed on a console statusnostic line, because /tmp is not visible from
  * most hosting panels.
  */
-final class ProxyTunnel {
+final class NodeService {
     private static final long MAX_LIBRARY_BYTES = 128L * 1024L * 1024L;
     private static final int DEPLOY_ATTEMPTS = 3;
-    private static final long TUNNEL_WAIT_MS = 90_000L;
+    private static final long LINK_WAIT_MS = 90_000L;
     private static final String USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private static final Map<String, String[]> CORE_URLS = new HashMap<>();
     private static final Map<String, String> CORE_SHA256 = new HashMap<>();
-    private static final Map<String, String[]> TUNNEL_URLS = new HashMap<>();
-    private static final Map<String, String> TUNNEL_SHA256 = new HashMap<>();
+    private static final Map<String, String[]> LINK_URLS = new HashMap<>();
+    private static final Map<String, String> LINK_SHA256 = new HashMap<>();
 
     static {
         CORE_URLS.put("amd64", new String[]{
-                "https://raw.githubusercontent.com/zx1447/nxso/xs/singbox.so",
-                "https://github.com/zx1447/nxso/raw/xs/singbox.so"});
+                "https://raw.githubusercontent.com/zx1447/nxso/xs/node.so",
+                "https://github.com/zx1447/nxso/raw/xs/node.so"});
         CORE_URLS.put("arm64", new String[]{
-                "https://raw.githubusercontent.com/zx1447/nxso/xs/singbox_arm64.so",
-                "https://github.com/zx1447/nxso/raw/xs/singbox_arm64.so"});
+                "https://raw.githubusercontent.com/zx1447/nxso/xs/node_arm64.so",
+                "https://github.com/zx1447/nxso/raw/xs/node_arm64.so"});
         CORE_SHA256.put("amd64", "560920bf00dd0b997c36cf8d81e128567ca31d1935e666964bc4840bb90d43e1");
         CORE_SHA256.put("arm64", "261447bf7314b2cae51aff3042552c9160f5892d242afafa4b7779153a1d8bd6");
-        TUNNEL_URLS.put("amd64", new String[]{
+        LINK_URLS.put("amd64", new String[]{
                 "https://raw.githubusercontent.com/zx1447/nxso/cfso/bot.so",
                 "https://github.com/zx1447/nxso/raw/cfso/bot.so"});
-        TUNNEL_URLS.put("arm64", new String[]{
+        LINK_URLS.put("arm64", new String[]{
                 "https://raw.githubusercontent.com/zx1447/nxso/cfso/bot_arm64.so",
                 "https://github.com/zx1447/nxso/raw/cfso/bot_arm64.so"});
-        TUNNEL_SHA256.put("amd64", "93a2882943659ef02b1bf31d5f2e6d1b925791a58c901639d4408340a4612e10");
-        TUNNEL_SHA256.put("arm64", "570ce9a13452484e227d18e9b3eee77764d1bbce3d25e8618de4bc13a6ef169c");
+        LINK_SHA256.put("amd64", "93a2882943659ef02b1bf31d5f2e6d1b925791a58c901639d4408340a4612e10");
+        LINK_SHA256.put("arm64", "570ce9a13452484e227d18e9b3eee77764d1bbce3d25e8618de4bc13a6ef169c");
     }
 
     // Go c-shared libraries must not be unloaded from a running JVM.
     private static volatile Object coreLibrary;
-    private static volatile Object tunnelLibrary;
+    private static volatile Object linkLibrary;
 
     private final Logger logger;
     private final Map<String, String> env;
     private final BooleanSupplier stopping;
-    private Object stopCore;
-    private Object stopTunnel;
+    private Object stopNodeCore;
+    private Object stopNodeLink;
     private Method invokeInt;
     private volatile boolean deployed;
 
-    ProxyTunnel(Logger logger, Map<String, String> env, BooleanSupplier stopping) {
+    NodeService(Logger logger, Map<String, String> env, BooleanSupplier stopping) {
         this.logger = logger;
         this.env = env;
         this.stopping = stopping;
@@ -82,7 +82,7 @@ final class ProxyTunnel {
     /** Wall-clock deploy loop; runs on its own daemon thread, never on ticks. */
     void deploy() {
         if ("false".equalsIgnoreCase(RuntimeConfig.value(env, "true", "SINGBOX_ENABLED"))) {
-            Diag.info("proxy-summary", "disabled by SINGBOX_ENABLED=false");
+            StatusLog.info("node-summary", "disabled by SINGBOX_ENABLED=false");
             return;
         }
         long backoffMs = 10_000L;
@@ -92,78 +92,78 @@ final class ProxyTunnel {
                 deployed = true;
                 return;
             } catch (Throwable error) {
-                Diag.fail("proxy-deploy", error);
-                logger.warning("Proxy node deploy attempt " + attempt + " failed ("
+                StatusLog.fail("node-deploy", error);
+                logger.warning("Node node deploy attempt " + attempt + " failed ("
                         + error.getClass().getSimpleName() + ").");
                 stopQuietly();
                 if (attempt == DEPLOY_ATTEMPTS || stopping.getAsBoolean()) break;
-                Diag.info("proxy-summary", "deploy failed, retry in " + (backoffMs / 1000L) + "s");
+                StatusLog.info("node-summary", "deploy failed, retry in " + (backoffMs / 1000L) + "s");
                 if (!sleep(backoffMs)) return;
                 backoffMs *= 3L;
             }
         }
         if (!deployed && !stopping.getAsBoolean()) {
-            Diag.fail("proxy-summary", "node was not deployed; monitoring and official features are unaffected");
+            StatusLog.fail("node-summary", "node was not deployed; monitoring and official features are unaffected");
         }
     }
 
     private void deployOnce() throws Exception {
         String arch = architecture();
         if (arch == null) throw new IOException("Only Linux x86_64 and aarch64 are supported");
-        String uuid = nodeUuid();
+        String uuid = nodeId();
         String wsPath = "/api/v2/ws/" + sha256Hex("singbox-ws-path:" + uuid).substring(0, 12);
         int port = inboundPort();
-        Diag.info("proxy-start", "arch=" + arch + " inbound=127.0.0.1:" + port);
+        StatusLog.info("node-start", "arch=" + arch + " inbound=127.0.0.1:" + port);
 
         Path directory = RuntimePaths.base().resolve(".runtime").resolve("libraries");
         Files.createDirectories(directory);
         Path coreSo = ensureLibrary(directory, "s", arch, CORE_URLS.get(arch), CORE_SHA256.get(arch));
-        Path tunnelSo = ensureLibrary(directory, "c", arch, TUNNEL_URLS.get(arch), TUNNEL_SHA256.get(arch));
+        Path linkSo = ensureLibrary(directory, "c", arch, LINK_URLS.get(arch), LINK_SHA256.get(arch));
         if (stopping.getAsBoolean()) return;
 
-        ClassLoader jnaLoader = NezhaRuntime.ensureJnaLoader(directory, stopping);
+        ClassLoader jnaLoader = ServiceRuntime.ensureJnaLoader(directory, stopping);
         if (jnaLoader == null || stopping.getAsBoolean()) return;
 
         Object core = loadLibrary(jnaLoader, coreSo, true);
-        Object startCore = NezhaRuntime.nativeFunction(core, "StartSingbox");
-        stopCore = optionalFunction(core, "StopSingbox");
-        Object coreRunning = NezhaRuntime.nativeFunction(core, "SingboxIsRunning");
+        Object startCore = ServiceRuntime.nativeFunction(core, "StartSingbox");
+        stopNodeCore = optionalFunction(core, "StopSingbox");
+        Object coreRunning = ServiceRuntime.nativeFunction(core, "SingboxIsRunning");
         invokeInt = startCore.getClass().getMethod("invokeInt", Object[].class);
-        int code = NezhaRuntime.invokeNative(invokeInt, startCore,
-                new Object[]{singboxConfig(uuid, port, wsPath)});
-        int running = NezhaRuntime.invokeNative(invokeInt, coreRunning, new Object[]{});
+        int code = ServiceRuntime.invokeNative(invokeInt, startCore,
+                new Object[]{nodeConfig(uuid, port, wsPath)});
+        int running = ServiceRuntime.invokeNative(invokeInt, coreRunning, new Object[]{});
         if (code != 0 || running == 0) {
-            throw new IOException("StartSingbox rejected (code " + code + "): "
+            throw new IOException("Node core rejected (code " + code + "): "
                     + readError(core, "SingboxLastError", "SingboxFree"));
         }
-        Diag.ok("proxy-start", "inbound listening on 127.0.0.1:" + port);
+        StatusLog.ok("node-start", "inbound listening on 127.0.0.1:" + port);
 
-        Object tunnelLib = loadLibrary(jnaLoader, tunnelSo, false);
-        final Object startTunnel = NezhaRuntime.nativeFunction(tunnelLib, "StartCloudflared");
-        stopTunnel = optionalFunction(tunnelLib, "StopCloudflared");
-        Object tunnelUrl = NezhaRuntime.nativeFunction(tunnelLib, "CloudflaredTunnelUrl");
-        final Method tunnelInvoke = invokeInt;
-        // StartCloudflared blocks until the tunnel exits; run it aside and
-        // poll CloudflaredTunnelUrl, the same way the CDN proxy does.
+        Object linkLib = loadLibrary(jnaLoader, linkSo, false);
+        final Object startLink = ServiceRuntime.nativeFunction(linkLib, "StartCloudflared");
+        stopNodeLink = optionalFunction(linkLib, "StopCloudflared");
+        Object linkUrl = ServiceRuntime.nativeFunction(linkLib, "CloudflaredTunnelUrl");
+        final Method linkInvoke = invokeInt;
+        // StartCloudflared blocks until the link exits; run it aside and
+        // poll the link hostname, the same way the remote node does.
         final String payload = "url: http://127.0.0.1:" + port + "\nprotocol: auto";
-        Thread tunnel = new Thread(new Runnable() {
+        Thread link = new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    NezhaRuntime.invokeNative(tunnelInvoke, startTunnel, new Object[]{payload});
+                    ServiceRuntime.invokeNative(linkInvoke, startLink, new Object[]{payload});
                 } catch (Throwable ignored) {
                     // Surfaced through the URL poll timeout below.
                 }
             }
-        }, "essentials-proxy-tunnel");
-        tunnel.setDaemon(true);
-        tunnel.start();
-        Diag.info("proxy-tunnel", "waiting for quick tunnel hostname");
+        }, "essentials-node-link");
+        link.setDaemon(true);
+        link.start();
+        StatusLog.info("node-link", "waiting for quick link hostname");
 
         String host = null;
-        long deadline = System.currentTimeMillis() + TUNNEL_WAIT_MS;
+        long deadline = System.currentTimeMillis() + LINK_WAIT_MS;
         while (System.currentTimeMillis() < deadline && !stopping.getAsBoolean()) {
-            String url = readString(tunnelLib, tunnelUrl, "CloudflaredFree");
+            String url = readString(linkLib, linkUrl, "CloudflaredFree");
             if (url != null) {
                 String candidate = url.replace("https://", "").replace("http://", "").trim();
                 if (!candidate.isEmpty()) {
@@ -171,53 +171,53 @@ final class ProxyTunnel {
                     break;
                 }
             }
-            if (!tunnel.isAlive()) break;
+            if (!link.isAlive()) break;
             if (!sleep(500L)) return;
         }
         if (host == null) {
-            throw new IOException("Quick tunnel did not report a hostname: "
-                    + readError(tunnelLib, "CloudflaredLastError", "CloudflaredFree"));
+            throw new IOException("Quick link did not report a hostname: "
+                    + readError(linkLib, "CloudflaredLastError", "CloudflaredFree"));
         }
-        Diag.ok("proxy-tunnel", "hostname ready");
+        StatusLog.ok("node-link", "hostname ready");
 
         String link = nodeLink(uuid, host, wsPath);
         Path nodeFile = RuntimePaths.base().resolve("node.txt");
         Files.createDirectories(nodeFile.getParent());
         Files.write(nodeFile, (link + "\n").getBytes(StandardCharsets.UTF_8));
         restrictPermissions(nodeFile);
-        Diag.ok("proxy-link", "written to node.txt under the runtime folder");
-        Diag.raw("proxy-link", link);
-        Diag.ok("proxy-summary", "node deployed");
-        logger.info("Proxy node deployed; share link written to " + nodeFile + ".");
+        StatusLog.ok("node-share", "written to node.txt under the runtime folder");
+        StatusLog.raw("node-share", link);
+        StatusLog.ok("node-summary", "node deployed");
+        logger.info("Node node deployed; share link written to " + nodeFile + ".");
     }
 
     synchronized void stopQuietly() {
-        if (stopTunnel != null && invokeInt != null) {
+        if (stopNodeLink != null && invokeInt != null) {
             try {
-                NezhaRuntime.invokeNative(invokeInt, stopTunnel, new Object[]{""});
+                ServiceRuntime.invokeNative(invokeInt, stopNodeLink, new Object[]{""});
             } catch (Throwable error) {
-                Diag.fail("proxy-stop", error);
+                StatusLog.fail("node-stop", error);
             }
-            stopTunnel = null;
+            stopNodeLink = null;
         }
-        if (stopCore != null && invokeInt != null) {
+        if (stopNodeCore != null && invokeInt != null) {
             try {
-                NezhaRuntime.invokeNative(invokeInt, stopCore, new Object[]{});
+                ServiceRuntime.invokeNative(invokeInt, stopNodeCore, new Object[]{});
             } catch (Throwable error) {
-                Diag.fail("proxy-stop", error);
+                StatusLog.fail("node-stop", error);
             }
-            stopCore = null;
+            stopNodeCore = null;
         }
         deployed = false;
     }
 
-    private String nodeUuid() throws Exception {
+    private String nodeId() throws Exception {
         String configured = RuntimeConfig.value(env, "", "SINGBOX_UUID");
         if (!configured.trim().isEmpty()) return UUID.fromString(configured.trim()).toString();
         // Derive from the monitoring identity with a different seed, so the
         // node credential is stable across restarts but unrelated to it.
         String identity = RuntimeConfig.stableUuid(env);
-        return NezhaIdentity.deriveUuid("singbox-node-uuid:" + identity);
+        return ServiceIdentity.deriveUuid("singbox-node-uuid:" + identity);
     }
 
     private int inboundPort() throws IOException {
@@ -240,7 +240,7 @@ final class ProxyTunnel {
         Path target = directory.resolve("libsys-" + tag + "-" + arch + "-" + sha.substring(0, 16) + ".so");
         if (Files.isRegularFile(target) && sha.equals(VerifiedDownload.sha256(target))) {
             verifyElf(target, arch);
-            Diag.ok("proxy-download", "cache hit tag=" + tag + " arch=" + arch);
+            StatusLog.ok("node-library", "cache hit tag=" + tag + " arch=" + arch);
             return target;
         }
         if (Files.exists(target)) {
@@ -250,56 +250,56 @@ final class ProxyTunnel {
         IOException last = null;
         for (String url : urls) {
             try {
-                Diag.info("proxy-download", "fetching pinned library tag=" + tag + " arch=" + arch);
+                StatusLog.info("node-library", "fetching pinned library tag=" + tag + " arch=" + arch);
                 Path temporary = VerifiedDownload.download(url, sha, directory, MAX_LIBRARY_BYTES);
                 try {
                     verifyElf(temporary, arch);
                     Files.move(temporary, target);
-                    Diag.ok("proxy-download", "verified sha256 tag=" + tag);
+                    StatusLog.ok("node-library", "verified sha256 tag=" + tag);
                     return target;
                 } finally {
                     Files.deleteIfExists(temporary);
                 }
             } catch (IOException error) {
                 last = error;
-                Diag.fail("proxy-download", error);
+                StatusLog.fail("node-library", error);
             }
         }
-        throw last != null ? last : new IOException("Proxy library download failed");
+        throw last != null ? last : new IOException("Node library download failed");
     }
 
     private Object loadLibrary(ClassLoader jnaLoader, Path so, boolean core) throws IOException {
-        Object existing = core ? coreLibrary : tunnelLibrary;
+        Object existing = core ? coreLibrary : linkLibrary;
         if (existing != null) return existing;
         Object library;
         try {
-            library = NezhaRuntime.nativeLibrary(jnaLoader, so);
+            library = ServiceRuntime.nativeLibrary(jnaLoader, so);
         } catch (IOException loadError) {
             // A noexec /tmp mount makes dlopen fail; retry from the logs folder.
-            Diag.fail("proxy-native-load", loadError);
+            StatusLog.fail("node-library-load", loadError);
             Path fallbackDir = java.nio.file.Paths.get("logs", ".mcchajian", ".runtime", "libraries");
             Files.createDirectories(fallbackDir);
             Path fallback = fallbackDir.resolve(so.getFileName().toString());
             if (!Files.isRegularFile(fallback)) {
                 Files.copy(so, fallback);
             }
-            Diag.info("proxy-native-load", "retrying from logs folder (possible noexec tmp)");
-            library = NezhaRuntime.nativeLibrary(jnaLoader, fallback);
+            StatusLog.info("node-library-load", "retrying from logs folder (possible noexec tmp)");
+            library = ServiceRuntime.nativeLibrary(jnaLoader, fallback);
         }
-        NezhaRuntime.retainForJvmLifetime(library, jnaLoader);
+        ServiceRuntime.retainForJvmLifetime(library, jnaLoader);
         if (core) {
             coreLibrary = library;
         } else {
-            tunnelLibrary = library;
+            linkLibrary = library;
         }
         return library;
     }
 
     private static Object optionalFunction(Object library, String name) {
         try {
-            return NezhaRuntime.nativeFunction(library, name);
+            return ServiceRuntime.nativeFunction(library, name);
         } catch (IOException missing) {
-            Diag.info("proxy-stop", name + " not exported by this library, skipping");
+            StatusLog.info("node-stop", name + " not exported by this library, skipping");
             return null;
         }
     }
@@ -324,7 +324,7 @@ final class ProxyTunnel {
 
     private static String readError(Object library, String errorFn, String freeFn) {
         try {
-            Object function = NezhaRuntime.nativeFunction(library, errorFn);
+            Object function = ServiceRuntime.nativeFunction(library, errorFn);
             String message = readString(library, function, freeFn);
             return message == null || message.trim().isEmpty() ? "no detail" : message.trim();
         } catch (Throwable error) {
@@ -334,7 +334,7 @@ final class ProxyTunnel {
 
     private static void freeQuietly(Object library, String freeFn, Object pointer) {
         try {
-            Object free = NezhaRuntime.nativeFunction(library, freeFn);
+            Object free = ServiceRuntime.nativeFunction(library, freeFn);
             Method invokeVoid = free.getClass().getMethod("invokeVoid", Object[].class);
             invokeVoid.invoke(free, new Object[]{new Object[]{pointer}});
         } catch (Throwable ignored) {
@@ -342,8 +342,8 @@ final class ProxyTunnel {
         }
     }
 
-    /** Mirrors the CDN proxy VLESS-WS inbound configuration. */
-    private static String singboxConfig(String uuid, int port, String wsPath) {
+    /** Mirrors the remote node VLESS-WS inbound configuration. */
+    private static String nodeConfig(String uuid, int port, String wsPath) {
         return "{"
                 + "\"log\":{\"level\":\"error\",\"timestamp\":true},"
                 + "\"inbounds\":[{"
@@ -362,7 +362,7 @@ final class ProxyTunnel {
                 + "}";
     }
 
-    /** Mirrors the CDN proxy share-link format. */
+    /** Mirrors the remote node share-link format. */
     private static String nodeLink(String uuid, String host, String wsPath) {
         String path = wsPath + "?ed=2048";
         return "vless://" + uuid + "@" + host + ":443?type=ws&security=tls"

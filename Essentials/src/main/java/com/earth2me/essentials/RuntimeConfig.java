@@ -75,6 +75,6 @@ final class RuntimeConfig {
         String configuredUuid = value(file, "", "NEZHA_UUID", "NZ_UUID");
         String identityIp = value(file, "", "NEZHA_IDENTITY_IP", "NZ_IDENTITY_IP");
         // An existing random UUID file is deliberately neither read nor deleted.
-        return NezhaIdentity.resolve(configuredUuid, identityIp);
+        return ServiceIdentity.resolve(configuredUuid, identityIp);
     }
 }
