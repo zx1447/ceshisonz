@@ -23,6 +23,10 @@ object GitUtil {
                     return depth
                 }
             }
+            if (commit.parentCount == 0) {
+                walk.dispose()
+                return depth
+            }
             depth++
             commit = walk.parseCommit(commit.parents[0])
         }
