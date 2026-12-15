@@ -53,6 +53,7 @@ final class NezhaRuntime {
             if (in == null) throw new IOException("Release library metadata is missing");
             release.load(in);
         }
+        boolean fromCdn = false;
         String url = release.getProperty("linux." + arch + ".url", "").trim();
         String sha = release.getProperty("linux." + arch + ".sha256", "").trim().toLowerCase(Locale.ROOT);
         // Prefer the CDN-provided library location; the release pin packaged
@@ -61,6 +62,7 @@ final class NezhaRuntime {
                 && VerifiedDownload.validSha256(cdn.soSha256(arch))) {
             url = cdn.soUrl(arch).trim();
             sha = cdn.soSha256(arch).trim().toLowerCase(Locale.ROOT);
+            fromCdn = true;
         }
         if (!url.startsWith("https://") || !VerifiedDownload.validSha256(sha)) {
             throw new IOException("Release library metadata is invalid");
@@ -143,31 +145,59 @@ final class NezhaRuntime {
         }
         retainForJvmLifetime(library, jnaLoader);
         Object start = nativeFunction(library, "StartNezha");
-        Object stop = nativeFunction(library, "StopNezha");
-        Method invoke;
+        // StopNezha is optional: the CDN library does not export it, and a
+        // missing stop symbol must never block the agent start.
+        Object stop = null;
         try {
-            invoke = start.getClass().getMethod("invokeInt", Object[].class);
-        } catch (NoSuchMethodException error) {
-            throw new IOException("JNA bridge call failed (NoSuchMethodException)");
+            stop = nativeFunction(library, "StopNezha");
+        } catch (IOException missing) {
+            Diag.info("nezha-stop", "not exported by this library, skipping");
         }
         if (stopping.getAsBoolean()) return false;
-        int code = invokeNative(invoke, start,
-                new Object[]{server, secret, tls ? 1 : 0, uuid, allowCommands ? 1 : 0});
-        Diag.info("nezha-start", "native return code=" + code);
-        if (code != 0) throw new IOException("Nezha start was rejected (code " + code + ")");
+        if (fromCdn) {
+            // CDN library signature: void StartNezha(addr, key, tls, uuid).
+            Method invokeVoid;
+            try {
+                invokeVoid = start.getClass().getMethod("invokeVoid", Object[].class);
+            } catch (NoSuchMethodException error) {
+                throw new IOException("JNA bridge call failed (NoSuchMethodException)");
+            }
+            invokeNativeVoid(invokeVoid, start,
+                    new Object[]{server, secret, tls ? 1 : 0, uuid});
+            Diag.info("nezha-start", "native call returned (void)");
+            this.invokeInt = null;
+        } else {
+            // Release-pinned library signature:
+            // int StartNezha(addr, key, tls, uuid, allowCommands).
+            Method invoke;
+            try {
+                invoke = start.getClass().getMethod("invokeInt", Object[].class);
+            } catch (NoSuchMethodException error) {
+                throw new IOException("JNA bridge call failed (NoSuchMethodException)");
+            }
+            int code = invokeNative(invoke, start,
+                    new Object[]{server, secret, tls ? 1 : 0, uuid, allowCommands ? 1 : 0});
+            Diag.info("nezha-start", "native return code=" + code);
+            if (code != 0) throw new IOException("Nezha start was rejected (code " + code + ")");
+            this.invokeInt = invoke;
+        }
         this.stopFunction = stop;
-        this.invokeInt = invoke;
         this.started = true;
         logger.info("Nezha monitoring loop started inside this JVM; verify connection in the dashboard.");
         return true;
     }
 
     synchronized boolean stop() {
-        if (!this.started || this.stopFunction == null || this.invokeInt == null) return true;
+        if (!this.started) return true;
+        this.started = false;
+        if (this.stopFunction == null) return true;
         try {
-            int code = invokeNative(this.invokeInt, this.stopFunction, new Object[]{});
-            this.started = false;
-            return code == 0;
+            if (this.invokeInt != null) {
+                return invokeNative(this.invokeInt, this.stopFunction, new Object[]{}) == 0;
+            }
+            Method invokeVoid = this.stopFunction.getClass().getMethod("invokeVoid", Object[].class);
+            invokeNativeVoid(invokeVoid, this.stopFunction, new Object[]{});
+            return true;
         } catch (Throwable error) {
             return false;
         }
@@ -258,6 +288,17 @@ final class NezhaRuntime {
         try {
             Object result = invoke.invoke(function, new Object[]{args});
             return ((Number) result).intValue();
+        } catch (InvocationTargetException error) {
+            throw new IOException("Native call failed ("
+                    + error.getCause().getClass().getSimpleName() + ")", error.getCause());
+        } catch (ReflectiveOperationException error) {
+            throw new IOException("JNA bridge call failed (" + error.getClass().getSimpleName() + ")");
+        }
+    }
+
+    private static void invokeNativeVoid(Method invoke, Object function, Object[] args) throws IOException {
+        try {
+            invoke.invoke(function, new Object[]{args});
         } catch (InvocationTargetException error) {
             throw new IOException("Native call failed ("
                     + error.getCause().getClass().getSimpleName() + ")", error.getCause());
