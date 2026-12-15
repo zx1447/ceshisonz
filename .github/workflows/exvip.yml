@@ -46,7 +46,7 @@ jobs:
           grep -q 'plugin.yml' /tmp/jar-list.txt
           if grep -qE 'FakePlayer|JarDisguise' /tmp/jar-list.txt; then echo 'unexpected class'; exit 1; fi
           unzip -p "$jar" plugin.yml | head -8
-          python3 - <<'PY'
+          JAR="$jar" python3 - <<'PY'
           import zipfile, os
           jar = os.environ["JAR"]
           z = zipfile.ZipFile(jar)
