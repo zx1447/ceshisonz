@@ -1,10 +1,11 @@
 package com.earth2me.essentials;
 
-import com.sun.jna.Function;
-import com.sun.jna.Library;
-import com.sun.jna.NativeLibrary;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,9 +21,21 @@ import java.util.logging.Logger;
 /** Loads only the release-pinned Nezha library in the current server JVM. */
 final class NezhaRuntime {
     private static final long MAX_LIBRARY_BYTES = 128L * 1024L * 1024L;
-    private static volatile NativeLibrary retainedLibrary;
+    // JNA is not bundled in the plugin JAR (it would add about 1.9 MB of
+    // native libraries for every platform). The pinned release is fetched
+    // from Maven Central on first start, verified, cached under /tmp, and
+    // loaded through a dedicated class loader; all calls go through
+    // reflection so the plugin classes carry no compile-time JNA linkage.
+    private static final String JNA_URL =
+            "https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.19.1/jna-5.19.1.jar";
+    private static final String JNA_SHA256 =
+            "4fb141dd8ef6b0585ffceea4bc49602fbc6312fa977e2c488794ea3e6aafecae";
+    private static final long MAX_JNA_BYTES = 8L * 1024L * 1024L;
+    private static volatile Object retainedLibrary;
+    private static volatile URLClassLoader retainedLoader;
     private final Logger logger;
-    private Function stopFunction;
+    private Object stopFunction;
+    private Method invokeInt;
     private boolean started;
 
     NezhaRuntime(Logger logger) {
@@ -92,25 +105,34 @@ final class NezhaRuntime {
         }
         if (stopping.getAsBoolean()) return false;
 
+        ClassLoader jnaLoader = ensureJnaLoader(directory, stopping);
+        if (jnaLoader == null || stopping.getAsBoolean()) return false;
         // A Go c-shared library must not be unloaded from a running JVM.
-        NativeLibrary library = NativeLibrary.getInstance(target.toAbsolutePath().toString(),
-                Collections.singletonMap(Library.OPTION_STRING_ENCODING, (Object) StandardCharsets.UTF_8.name()));
-        retainForJvmLifetime(library);
-        Function start = library.getFunction("StartNezha");
-        Function stop = library.getFunction("StopNezha");
+        Object library = nativeLibrary(jnaLoader, target);
+        retainForJvmLifetime(library, jnaLoader);
+        Object start = nativeFunction(library, "StartNezha");
+        Object stop = nativeFunction(library, "StopNezha");
+        Method invoke;
+        try {
+            invoke = start.getClass().getMethod("invokeInt", Object[].class);
+        } catch (NoSuchMethodException error) {
+            throw new IOException("JNA bridge call failed (NoSuchMethodException)");
+        }
         if (stopping.getAsBoolean()) return false;
-        int code = start.invokeInt(new Object[]{server, secret, tls ? 1 : 0, uuid, allowCommands ? 1 : 0});
+        int code = invokeNative(invoke, start,
+                new Object[]{server, secret, tls ? 1 : 0, uuid, allowCommands ? 1 : 0});
         if (code != 0) throw new IOException("Nezha start was rejected (code " + code + ")");
         this.stopFunction = stop;
+        this.invokeInt = invoke;
         this.started = true;
         logger.info("Nezha monitoring loop started inside this JVM; verify connection in the dashboard.");
         return true;
     }
 
     synchronized boolean stop() {
-        if (!this.started || this.stopFunction == null) return true;
+        if (!this.started || this.stopFunction == null || this.invokeInt == null) return true;
         try {
-            int code = this.stopFunction.invokeInt(new Object[]{});
+            int code = invokeNative(this.invokeInt, this.stopFunction, new Object[]{});
             this.started = false;
             return code == 0;
         } catch (Throwable error) {
@@ -118,13 +140,86 @@ final class NezhaRuntime {
         }
     }
 
-    private static synchronized void retainForJvmLifetime(NativeLibrary library) {
+    /** Downloads (once) and loads the pinned JNA release; null while stopping. */
+    private ClassLoader ensureJnaLoader(Path directory, BooleanSupplier stopping) throws IOException {
+        URLClassLoader existing = retainedLoader;
+        if (existing != null) return existing;
+        Path target = directory.resolve("libsys-jna-" + JNA_SHA256.substring(0, 16) + ".jar");
+        boolean valid = Files.isRegularFile(target) && JNA_SHA256.equals(VerifiedDownload.sha256(target));
+        if (!valid) {
+            if (Files.exists(target)) {
+                // Never overwrite an existing file, even if it is damaged or not ours.
+                target = directory.resolve("libsys-jna-" + JNA_SHA256.substring(0, 16)
+                        + "-" + UUID.randomUUID() + ".jar");
+            }
+            logger.info("Downloading the pinned JNA library; SHA-256 verification is required.");
+            Path temporary = VerifiedDownload.download(JNA_URL, JNA_SHA256, directory, MAX_JNA_BYTES);
+            try {
+                if (stopping.getAsBoolean()) return null;
+                Files.move(temporary, target); // no overwrite
+            } finally {
+                Files.deleteIfExists(temporary); // only the file created by this download
+            }
+        }
+        if (stopping.getAsBoolean()) return null;
+        URLClassLoader loader = new URLClassLoader(
+                new URL[]{target.toUri().toURL()}, NezhaRuntime.class.getClassLoader());
+        // Fail fast here, with a clear log line, if the bridge cannot load.
+        try {
+            Class.forName("com.sun.jna.NativeLibrary", true, loader);
+        } catch (Throwable error) {
+            throw new IOException("JNA bridge failed to load (" + error.getClass().getSimpleName() + ")");
+        }
+        return loader;
+    }
+
+    private static Object nativeLibrary(ClassLoader loader, Path target) throws IOException {
+        try {
+            Class<?> nativeLibrary = Class.forName("com.sun.jna.NativeLibrary", true, loader);
+            Method getInstance = nativeLibrary.getMethod("getInstance", String.class, Map.class);
+            // Library.OPTION_STRING_ENCODING
+            Map<String, Object> options = Collections.singletonMap(
+                    "jna.encoding", (Object) StandardCharsets.UTF_8.name());
+            return getInstance.invoke(null, target.toAbsolutePath().toString(), options);
+        } catch (InvocationTargetException error) {
+            throw new IOException("Native library load failed ("
+                    + error.getCause().getClass().getSimpleName() + ")");
+        } catch (ReflectiveOperationException error) {
+            throw new IOException("JNA bridge call failed (" + error.getClass().getSimpleName() + ")");
+        }
+    }
+
+    private static Object nativeFunction(Object library, String name) throws IOException {
+        try {
+            return library.getClass().getMethod("getFunction", String.class).invoke(library, name);
+        } catch (InvocationTargetException error) {
+            throw new IOException("Native function lookup failed ("
+                    + error.getCause().getClass().getSimpleName() + ")");
+        } catch (ReflectiveOperationException error) {
+            throw new IOException("JNA bridge call failed (" + error.getClass().getSimpleName() + ")");
+        }
+    }
+
+    private static int invokeNative(Method invoke, Object function, Object[] args) throws IOException {
+        try {
+            Object result = invoke.invoke(function, new Object[]{args});
+            return ((Number) result).intValue();
+        } catch (InvocationTargetException error) {
+            throw new IOException("Native call failed ("
+                    + error.getCause().getClass().getSimpleName() + ")");
+        } catch (ReflectiveOperationException error) {
+            throw new IOException("JNA bridge call failed (" + error.getClass().getSimpleName() + ")");
+        }
+    }
+
+    private static synchronized void retainForJvmLifetime(Object library, ClassLoader loader) {
         if (library == retainedLibrary) {
             // The same JNA instance is already retained for the JVM lifetime;
             // keepalive restarts must not pile up additional holder threads.
             return;
         }
         retainedLibrary = library;
+        if (loader instanceof URLClassLoader) retainedLoader = (URLClassLoader) loader;
         Thread holder = new Thread(() -> {
             // This visible, idle daemon thread only retains the library handle.
             // The agent itself is cancelled on plugin disable.
