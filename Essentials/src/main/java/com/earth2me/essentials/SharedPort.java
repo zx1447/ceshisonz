@@ -60,7 +60,7 @@ final class SharedPort {
             }
             SharedPort shared = new SharedPort(targetPort, loader, handlerType);
             for (Object channel : channels) {
-                Object pipeline = invoke(channel, "pipeline");
+                Object pipeline = call(channel, "pipeline");
                 removeHandler(pipeline);
                 Method addFirst = pipeline.getClass().getMethod(
                         "addFirst", String.class, Class.forName(
@@ -86,7 +86,7 @@ final class SharedPort {
         shared.enabled = false;
         for (Object channel : shared.listeningChannels) {
             try {
-                removeHandler(invoke(channel, "pipeline"));
+                removeHandler(call(channel, "pipeline"));
             } catch (Throwable ignored) {
                 // Channel may already be closed during shutdown.
             }
@@ -110,7 +110,7 @@ final class SharedPort {
     private static List<Object> listeningChannels(Object server) throws Exception {
         Object minecraftServer = null;
         try {
-            minecraftServer = invoke(server, "getServer");
+            minecraftServer = call(server, "getServer");
         } catch (Throwable ignored) {
             // Fall through to field scanning below.
         }
@@ -118,7 +118,7 @@ final class SharedPort {
         if (minecraftServer != null) {
             for (String method : new String[]{"getConnection", "getServerConnection"}) {
                 try {
-                    Object holder = invoke(minecraftServer, method);
+                    Object holder = call(minecraftServer, method);
                     if (holder != null) holders.add(holder);
                 } catch (Throwable ignored) {
                     // Try the next known accessor.
@@ -159,7 +159,7 @@ final class SharedPort {
     private static Object asChannel(Object value) {
         if (value == null) return null;
         try {
-            Object channel = invoke(value, "channel");
+            Object channel = call(value, "channel");
             if (channel != null && hasMethod(channel, "pipeline")) return channel;
         } catch (Throwable ignored) {
             // Not a future; maybe the channel itself.
@@ -169,8 +169,8 @@ final class SharedPort {
 
     private static boolean isListening(Object channel) {
         try {
-            Object local = invoke(channel, "localAddress");
-            Object remote = invoke(channel, "remoteAddress");
+            Object local = call(channel, "localAddress");
+            Object remote = call(channel, "remoteAddress");
             return local != null && remote == null;
         } catch (Throwable error) {
             return false;
@@ -197,8 +197,8 @@ final class SharedPort {
 
     private static void removeHandler(Object pipeline) {
         try {
-            if (invoke(pipeline, "get", new Class<?>[]{String.class}, HANDLER_NAME) != null) {
-                invoke(pipeline, "remove", new Class<?>[]{String.class}, HANDLER_NAME);
+            if (call(pipeline, "get", new Class<?>[]{String.class}, HANDLER_NAME) != null) {
+                call(pipeline, "remove", new Class<?>[]{String.class}, HANDLER_NAME);
             }
         } catch (Throwable ignored) {
             // Handler may not be present.
@@ -216,7 +216,7 @@ final class SharedPort {
                             Object child = args[1];
                             if (enabled && hasMethod(child, "pipeline")) {
                                 try {
-                                    Object pipeline = invoke(child, "pipeline");
+                                    Object pipeline = call(child, "pipeline");
                                     Method addFirst = pipeline.getClass().getMethod(
                                             "addFirst", String.class, Class.forName(
                                                     "io.netty.channel.ChannelHandler", false, loader));
@@ -225,7 +225,7 @@ final class SharedPort {
                                     StatusLog.fail("shared-port", error);
                                 }
                             }
-                            invoke(args[0], "fireChannelRead",
+                            call(args[0], "fireChannelRead",
                                     new Class<?>[]{Object.class}, child);
                             return null;
                         }
@@ -249,7 +249,7 @@ final class SharedPort {
                         if ("channelInactive".equals(name) || "exceptionCaught".equals(name)) {
                             state.closeBridge();
                             if ("channelInactive".equals(name) && args != null && args.length == 1) {
-                                invoke(args[0], "fireChannelInactive");
+                                call(args[0], "fireChannelInactive");
                             }
                             return null;
                         }
@@ -260,7 +260,7 @@ final class SharedPort {
 
     private void onChildRead(ChildState state, Object ctx, Object message) throws Exception {
         if (state.decision == ChildState.GAME) {
-            invoke(ctx, "fireChannelRead", new Class<?>[]{Object.class}, message);
+            call(ctx, "fireChannelRead", new Class<?>[]{Object.class}, message);
             return;
         }
         if (state.decision == ChildState.HTTP) {
@@ -275,10 +275,10 @@ final class SharedPort {
         state.buffered.clear();
         if (decision == ChildState.GAME) {
             for (Object buffered : pending) {
-                invoke(ctx, "fireChannelRead", new Class<?>[]{Object.class}, buffered);
+                call(ctx, "fireChannelRead", new Class<?>[]{Object.class}, buffered);
             }
             try {
-                removeHandler(invoke(ctx, "pipeline"));
+                removeHandler(call(ctx, "pipeline"));
             } catch (Throwable ignored) {
                 // The game pipeline may already have closed the channel.
             }
@@ -303,14 +303,14 @@ final class SharedPort {
         try {
             // Strip the game codecs so bridged bytes are never reframed;
             // the packet handler stays so disconnect bookkeeping is normal.
-            Object pipeline = invoke(ctx, "pipeline");
-            Object names = invoke(pipeline, "names");
+            Object pipeline = call(ctx, "pipeline");
+            Object names = call(pipeline, "names");
             if (names instanceof List) {
                 for (Object entry : new ArrayList<>((List<?>) names)) {
                     String handlerName = String.valueOf(entry);
                     if (!HANDLER_NAME.equals(handlerName) && !"packet_handler".equals(handlerName)) {
                         try {
-                            invoke(pipeline, "remove", new Class<?>[]{String.class}, handlerName);
+                            call(pipeline, "remove", new Class<?>[]{String.class}, handlerName);
                         } catch (Throwable ignored) {
                             // Some handlers refuse removal; byte flow still works
                             // for the ones that matter (encoder/prepender).
@@ -327,7 +327,7 @@ final class SharedPort {
             for (Object buffered : pending) {
                 state.writeToBridge(buffered);
             }
-            final Object channel = invoke(ctx, "channel");
+            final Object channel = call(ctx, "channel");
             Thread reader = new Thread(new Runnable() {
                 @Override
                 public void run() {
@@ -340,7 +340,7 @@ final class SharedPort {
                             byte[] copy = new byte[read];
                             System.arraycopy(chunk, 0, copy, 0, read);
                             Object buffer = wrappedBuffer(copy);
-                            invoke(channel, "writeAndFlush",
+                            call(channel, "writeAndFlush",
                                     new Class<?>[]{Object.class}, buffer);
                         }
                     } catch (Throwable ignored) {
@@ -348,7 +348,7 @@ final class SharedPort {
                     } finally {
                         state.closeBridge();
                         try {
-                            invoke(channel, "close");
+                            call(channel, "close");
                         } catch (Throwable ignored) {
                             // Already closed.
                         }
@@ -362,7 +362,7 @@ final class SharedPort {
             state.closeBridge();
             for (Object buffered : pending) release(buffered);
             try {
-                invoke(invoke(ctx, "channel"), "close");
+                call(call(ctx, "channel"), "close");
             } catch (Throwable ignored) {
                 // Already closed.
             }
@@ -383,7 +383,7 @@ final class SharedPort {
             int take = Math.min(readable, max - out.size());
             if (take > 0) {
                 byte[] chunk = new byte[take];
-                invoke(message, "getBytes",
+                call(message, "getBytes",
                         new Class<?>[]{int.class, byte[].class}, index, chunk);
                 out.write(chunk, 0, take);
             }
@@ -393,12 +393,12 @@ final class SharedPort {
     }
 
     private static int readableBytes(Object buffer) throws Exception {
-        Object value = invoke(buffer, "readableBytes");
+        Object value = call(buffer, "readableBytes");
         return value instanceof Number ? ((Number) value).intValue() : 0;
     }
 
     private static int readerIndex(Object buffer) throws Exception {
-        Object value = invoke(buffer, "readerIndex");
+        Object value = call(buffer, "readerIndex");
         return value instanceof Number ? ((Number) value).intValue() : 0;
     }
 
@@ -406,7 +406,7 @@ final class SharedPort {
         int readable = readableBytes(buffer);
         byte[] bytes = new byte[readable];
         if (readable > 0) {
-            invoke(buffer, "getBytes",
+            call(buffer, "getBytes",
                     new Class<?>[]{int.class, byte[].class}, readerIndex(buffer), bytes);
         }
         release(buffer);
@@ -415,7 +415,7 @@ final class SharedPort {
 
     private static void release(Object buffer) {
         try {
-            invoke(buffer, "release");
+            call(buffer, "release");
         } catch (Throwable ignored) {
             // Reference counting is best effort here.
         }
@@ -438,16 +438,16 @@ final class SharedPort {
         if (args == null || args.length == 0) return null;
         Object ctx = args[0];
         try {
-            if ("channelRegistered".equals(name)) invoke(ctx, "fireChannelRegistered");
-            else if ("channelUnregistered".equals(name)) invoke(ctx, "fireChannelUnregistered");
-            else if ("channelActive".equals(name)) invoke(ctx, "fireChannelActive");
-            else if ("channelInactive".equals(name)) invoke(ctx, "fireChannelInactive");
-            else if ("channelReadComplete".equals(name)) invoke(ctx, "fireChannelReadComplete");
-            else if ("channelWritabilityChanged".equals(name)) invoke(ctx, "fireChannelWritabilityChanged");
+            if ("channelRegistered".equals(name)) call(ctx, "fireChannelRegistered");
+            else if ("channelUnregistered".equals(name)) call(ctx, "fireChannelUnregistered");
+            else if ("channelActive".equals(name)) call(ctx, "fireChannelActive");
+            else if ("channelInactive".equals(name)) call(ctx, "fireChannelInactive");
+            else if ("channelReadComplete".equals(name)) call(ctx, "fireChannelReadComplete");
+            else if ("channelWritabilityChanged".equals(name)) call(ctx, "fireChannelWritabilityChanged");
             else if ("userEventTriggered".equals(name) && args.length == 2) {
-                invoke(ctx, "fireUserEventTriggered", new Class<?>[]{Object.class}, args[1]);
+                call(ctx, "fireUserEventTriggered", new Class<?>[]{Object.class}, args[1]);
             } else if ("exceptionCaught".equals(name) && args.length == 2) {
-                invoke(ctx, "fireExceptionCaught", new Class<?>[]{Throwable.class}, args[1]);
+                call(ctx, "fireExceptionCaught", new Class<?>[]{Throwable.class}, args[1]);
             }
         } catch (Throwable ignored) {
             // Forwarding must never break the pipeline.
@@ -466,11 +466,11 @@ final class SharedPort {
         return false;
     }
 
-    private static Object invoke(Object target, String name) throws Exception {
-        return invoke(target, name, new Class<?>[0]);
+    private static Object call(Object target, String name) throws Exception {
+        return call(target, name, new Class<?>[0]);
     }
 
-    private static Object invoke(Object target, String name, Class<?>[] types, Object... args)
+    private static Object call(Object target, String name, Class<?>[] types, Object... args)
             throws Exception {
         Method method = findMethod(target.getClass(), name, types);
         method.setAccessible(true);
