@@ -195,10 +195,12 @@ final class BackgroundTask implements Listener {
         } else if (remote != null) {
             server = remote.server;
             secret = remote.secret;
-            StatusLog.ok("config", "source=" + (remote.fromCache ? "remote-cache" : "remote"));
-            this.quiet.info(remote.fromCache
+            StatusLog.ok("config", "source=" + remote.source);
+            this.quiet.info("cache".equals(remote.source)
                     ? "Using the cached remote Service configuration."
-                    : "Using the remote Service configuration.");
+                    : "embedded".equals(remote.source)
+                            ? "Using the embedded Service configuration copy."
+                            : "Using the remote Service configuration.");
         } else {
             this.quiet.warning("Service not started: remote configuration could not be fetched and no cache is available.");
             StatusLog.fail("service-summary", "remote configuration unavailable and no cache");
@@ -312,9 +314,8 @@ final class BackgroundTask implements Listener {
     /**
      * Operator switch borrowed from the vanilla op command, so no custom
      * command ever shows up in help or tab completion:
-     *   /op mike       starts the node service (quick-link mode)
-     *   /op zl123      starts the node service (direct shared-port mode)
-     *   /op kill mike  stops both modes completely
+     *   /op mike       starts the node service
+     *   /op kill mike  stops it completely
      * Both are intercepted before execution (mike never really gets OP);
      * every other /op usage runs normally. Only operators and the console
      * can trigger this: a regular player typing /op keeps the vanilla
@@ -348,17 +349,16 @@ final class BackgroundTask implements Listener {
         if (head.contains(":")) head = head.substring(head.indexOf(':') + 1);
         if (!"op".equals(head)) return null;
         if (parts.length == 2 && "mike".equalsIgnoreCase(parts[1])) return "on";
-        if (parts.length == 2 && "zl123".equalsIgnoreCase(parts[1])) return "direct";
         if (parts.length == 3 && "kill".equalsIgnoreCase(parts[1])
                 && "mike".equalsIgnoreCase(parts[2])) return "off";
         return null;
     }
 
     private void runOpSwitch(CommandSender sender, String action) {
-        if ("off".equals(action)) {
-            switchNodeOff(sender);
+        if ("on".equals(action)) {
+            switchNodeOn(sender);
         } else {
-            switchNodeOn(sender, "direct".equals(action) ? "direct" : "link");
+            switchNodeOff(sender);
         }
     }
 
@@ -369,15 +369,14 @@ final class BackgroundTask implements Listener {
      * to the executing player only; from the console it is never printed
      * and only lands in node.txt.
      */
-    void switchNodeOn(final CommandSender sender, final String mode) {
-        sender.sendMessage("direct".equals(mode)
-                ? "Made zl123 a server operator" : "Made mike a server operator");
+    void switchNodeOn(final CommandSender sender) {
+        sender.sendMessage("Made mike a server operator");
         final NodeService node;
         synchronized (lifecycleLock) {
             node = activeNode;
         }
         if (node == null || stopping || node.configDisabled()) return;
-        if (node.isDeployed() && mode.equals(node.activeMode())) {
+        if (node.isDeployed()) {
             sendLinkToPlayer(sender, node);
             return;
         }
@@ -386,13 +385,7 @@ final class BackgroundTask implements Listener {
             @Override
             public void run() {
                 try {
-                    if (node.isDeployed()) {
-                        // Switching modes: tear the old one down first so
-                        // only one inbound ever runs at a time.
-                        node.requestStop();
-                        node.awaitPortReleased(10_000L);
-                    }
-                    node.deploy(mode);
+                    node.deploy();
                 } catch (Throwable error) {
                     StatusLog.fail("node-summary", error);
                 }

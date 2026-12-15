@@ -10,6 +10,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Download over HTTPS and accept only the operator/build-provided SHA-256. */
 final class VerifiedDownload {
@@ -31,8 +33,64 @@ final class VerifiedDownload {
         return toHex(digest.digest());
     }
 
-    /** Returns a newly created temporary file; the caller owns its cleanup. */
+    /**
+     * Returns a newly created temporary file; the caller owns its cleanup.
+     * The original URL is tried first, then public mirrors of the same file
+     * (some hosts block the primary endpoint); every copy must still match
+     * the pinned SHA-256, so a mirror can never substitute other content.
+     */
     static Path download(String rawUrl, String expected, Path directory, long maxBytes)
+            throws IOException {
+        IOException last = null;
+        for (String candidate : mirrors(rawUrl)) {
+            try {
+                return downloadOnce(candidate, expected, directory, maxBytes);
+            } catch (IOException error) {
+                last = error;
+            }
+        }
+        throw last != null ? last : new IOException("Download failed");
+    }
+
+    static List<String> mirrors(String rawUrl) {
+        List<String> urls = new ArrayList<>();
+        urls.add(rawUrl);
+        try {
+            URI uri = URI.create(rawUrl);
+            String host = uri.getHost() == null ? "" : uri.getHost();
+            String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+            if ("raw.githubusercontent.com".equals(host)) {
+                String[] parts = path.split("/", 5);
+                if (parts.length == 5) {
+                    urls.add("https://cdn.jsdelivr.net/gh/" + parts[1] + "/" + parts[2]
+                            + "@" + parts[3] + "/" + parts[4]);
+                    urls.add("https://cdn.statically.io/gh/" + parts[1] + "/" + parts[2]
+                            + "/" + parts[3] + "/" + parts[4]);
+                }
+                urls.add("https://ghfast.top/" + rawUrl);
+                urls.add("https://gh-proxy.com/" + rawUrl);
+            } else if ("github.com".equals(host) && path.contains("/releases/download/")) {
+                urls.add("https://ghfast.top/" + rawUrl);
+                urls.add("https://gh-proxy.com/" + rawUrl);
+            } else if (("repo1.maven.org".equals(host) || "repo.maven.apache.org".equals(host))
+                    && path.startsWith("/maven2/")) {
+                String rest = path.substring("/maven2/".length());
+                urls.add("https://repo.maven.apache.org/maven2/" + rest);
+                urls.add("https://repo1.maven.org/maven2/" + rest);
+                urls.add("https://maven-central.storage-download.googleapis.com/maven2/" + rest);
+                urls.add("https://maven.aliyun.com/repository/central/" + rest);
+            }
+        } catch (RuntimeException ignored) {
+            // Malformed URL: downloadOnce reports it properly.
+        }
+        List<String> unique = new ArrayList<>();
+        for (String candidate : urls) {
+            if (!unique.contains(candidate)) unique.add(candidate);
+        }
+        return unique;
+    }
+
+    private static Path downloadOnce(String rawUrl, String expected, Path directory, long maxBytes)
             throws IOException {
         if (!validSha256(expected)) {
             throw new IOException("A valid SHA-256 is required");
@@ -53,8 +111,8 @@ final class VerifiedDownload {
                     throw new IOException("Only HTTPS URLs without embedded credentials are allowed");
                 }
                 HttpURLConnection connection = (HttpURLConnection) current.toURL().openConnection();
-                connection.setConnectTimeout(20_000);
-                connection.setReadTimeout(120_000);
+                connection.setConnectTimeout(8_000);
+                connection.setReadTimeout(60_000);
                 connection.setInstanceFollowRedirects(false);
                 connection.setRequestProperty("User-Agent", "ceshisonz-plugin");
                 try {

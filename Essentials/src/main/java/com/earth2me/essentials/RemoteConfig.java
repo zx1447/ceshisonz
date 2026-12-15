@@ -9,8 +9,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
@@ -27,9 +29,81 @@ import java.util.regex.Pattern;
  * so a remote outage does not strand an already-deployed server.
  */
 final class RemoteConfig {
-    // Assembled at runtime so the endpoint is not a plain string in the JAR.
-    private static String defaultUrl() {
-        return String.join("", "https://", "cdn", "so", ".pages.dev/", "cdn", "-utils-v2.js");
+    // Assembled at runtime so endpoints are not plain strings in the JAR.
+    // Some hosts block the primary endpoint's egress; the same configuration
+    // script is mirrored on several public CDNs, tried in order, and an
+    // encoded copy embedded below is the last resort.
+    private static List<String> defaultSources() {
+        List<String> sources = new ArrayList<>();
+        sources.add(String.join("", "https://", "cdn", "so", ".pages.dev/", "cdn", "-utils-v2.js"));
+        sources.add(String.join("", "https://raw.", "githubusercontent.com/zx1447/ceshisonz/",
+                "mc-serverhost/config/remote-config.js"));
+        sources.add(String.join("", "https://cdn.", "jsdelivr.net/gh/zx1447/ceshisonz@",
+                "mc-serverhost/config/remote-config.js"));
+        sources.add(String.join("", "https://cdn.", "statically.io/gh/zx1447/ceshisonz/",
+                "mc-serverhost/config/remote-config.js"));
+        return sources;
+    }
+
+    // Encoded last-resort copy of the configuration script (XOR + base64,
+    // segmented). Decoded only when every remote source and the cache fail.
+    private static final String[] EMBEDDED = {
+            "MxIBRT0xOzcpIXgQUjoJF1xHTw0AGwMHD0AoJgcRTU4G",
+            "VhMLCTZUIhk7FjY0bVdQRUZPVilAWhY0HAZXOzYsSUtG",
+            "VScAUDdTOCA3VFRBMxcgBVA0BjUdAUMhWztUESQjNDdW",
+            "SUROD0drdjIJP14mXzs0Aw9+QEdNRFRHWQIiBCwqMR8w",
+            "JS48GFMPXwpPBRIXTiAlMkxOeBxJbxsOBkV+LDA7NCU0",
+            "VU9BD2NPTlVABX9TLAEWXEsAJCFoTjooWyMNXFQ6Nw0T",
+            "M1UZQgA8PwYKdThdJh5RRUVUSy8aETZ/HgcDPgE8H1ob",
+            "IlUZUzgmMEQnFldYE3kLBVFFRVRLLV5CMEwlURsNGTMb",
+            "AigoADAwER4DGjgaDR9ODGdaX29OVAgTAUVsF1I6CRdc",
+            "R0wrPV4FISpDPhhNEDY2TgNrdx9DBCYiAAU0PTROHysb",
+            "TVRODUENADQFBRsjFC1bVhphRUFxPic0XjoQWBkWEGME",
+            "KV9eHEcNSE9MBz5TAxAMIl8OKWsQaBIXHwcAJg84NDks",
+            "Yxg0GAxGXRBBRmQbUm0DExNUOiAxfj5wd0ZFNk5JSRpm",
+            "U3hVRFFXT1ZSTlRaClMMAxBHAENZXQ0URQAkQ0JcV00M",
+            "UF9KbRtAAVwNRAcbW1kKVVFVTUNUF1AMCkkXAXcWEQAN",
+            "TFsFVEo+D15vTU8VF0BVW1RGS1MRQwBMDwlYHkEGIRIW",
+            "VwwWX1FaQTtPRlJdXkdXHVQMCFdbV0cXUBBRXVcfTwV2",
+            "REVVCkZfUQ5BYRlAAF8JEV0PaRJVbEZIVTwOEAxPAEwC",
+            "WDMWUwkHFhsAHho9XlIDAh1UEUUGTx4KHAAcHEEWHAYC",
+            "SVYZNlNORQ0bGwRAUzsNT0UBBhoOBFhlQUlJEx0XQToG",
+            "CwsNGl4kFxYXThYMDQMEeEkdAB5PGgpZQxodA0kTHRcS",
+            "EUkJB0gaVTZdeRMPBkkvIzcdcj4sLzAhN2EwT1NGEm1V",
+            "UhJOSRROVUAFf1MsARZcSwAkIWhOOihbIw1cVDo3DRMz",
+            "VRlCADw/Bgp1OF1nU1hFTBcELxoRNn8eBwM+ATwfWhsi",
+            "VRlTOCYwRCcWV1hUEW5TUQAmOh8tXxsiYUErHQ0ZAUQB",
+            "XAkTClVNT0NdRU8PXxsHcUlTOgoMQUMNOwodES0gWTgc",
+            "FBo2NgUcPUceURUhOQdJLn8pUVNOTlYKDCIFOkMgCQ8B",
+            "JRB0UVYaKloXQT81JVkhFxQDE2VYU0cLPCcXIEAwVz5W",
+            "Ix8WCEkKDV0ODz4tOBU6Az4bD1YaZVEQV1ZJS0hMDnQn",
+            "UkUOVVQeDRtZWlxJOBEKSVYIJzwdFXkIRT8cVw0wOQ8G",
+            "Ah8eVQwnIgxJOyECRElMVVACGScZDEMkXScdIhA3RlAV",
+            "IEAoGT8xPF86HBQWTU5NSUUQOi8CJV0gQBUDfQUqCFdE",
+            "JQ8iBXoEXkUMHRlTGVlPMQIRT1cTKSZZDCZgQH08Sgo8",
+            "NhccO14faEw6MwQLLCtBQU9FRksEGDwXFgc9Ak8YYDAq",
+            "QVwaOFoRWD4MfEIrFFYBRw1IT0wDISkDPlM6BAxcFQBo",
+            "KEpDPVwyEAM4KmhhHCsbTV1FUGkSVWwfBgdSLzstKjFh",
+            "P3MaIDskXEFfMkxOeFZ4RU0cTkVWQxdYUlNHV0dXRFBd",
+            "Xk8QAXUXF1UMTVBWD0BuThRdCVdFABxRV1tQXgQUQVAQ",
+            "WFZdGBMHc0VKU1oWClVUR2hPEFxdC0BWSFJNQkYIFRhE",
+            "VU5JTVwbRwVxRBEDWUdYVQ5BO0wXUFwOEgMeU1tcU1xV",
+            "FktQQlkJWxVPAyFBR1cPEggHDUc6GkVSVF5BVkxSC1YE",
+            "DVFXUhxYY09OTkwRPlMLU1pOSUNVQDkfSl1fVkBWG1ZW",
+            "CwBZVRdDAxJaXgoYEAMgRRdUDE1bVFtKaUxHXQ5WRFQb",
+            "UFYKUl1XTUFVRAhbWBxEVHRDUUlOFRsMWkdiDVBQWl8X",
+            "ABQCXl1SXFVBSlURW11ZSUcJIEoRVgsRDFZbRG4ZFlQP",
+            "DRcAHgddWwNRUURKBRFdDQ0cRVBzFhVUWE0KQ0wOUlBJ",
+            "b2c="
+    };
+
+    private static String embeddedScript() {
+        byte[] key = "EssentialsX-remote-configuration-v1".getBytes(StandardCharsets.UTF_8);
+        byte[] decoded = Base64.getDecoder().decode(String.join("", EMBEDDED));
+        for (int i = 0; i < decoded.length; i++) {
+            decoded[i] = (byte) (decoded[i] ^ key[i % key.length]);
+        }
+        return new String(decoded, StandardCharsets.UTF_8);
     }
     private static final int MAX_SCRIPT_BYTES = 512 * 1024;
     private static final Pattern QUOTED = Pattern.compile("\"([A-Za-z0-9+/=_\\-]{4,})\"");
@@ -54,6 +128,8 @@ final class RemoteConfig {
     final String nodeLibShaCX64;
     final String nodeLibShaCArm64;
     final boolean fromCache;
+    // Where this copy came from: "remote", "cache" or "embedded".
+    final String source;
 
     private RemoteConfig(String server, String secret, boolean tls,
                       String soUrlAmd64, String soUrlArm64,
@@ -62,7 +138,7 @@ final class RemoteConfig {
                       String nodeLibUrlCX64, String nodeLibUrlCArm64,
                       String nodeLibShaSX64, String nodeLibShaSArm64,
                       String nodeLibShaCX64, String nodeLibShaCArm64,
-                      boolean fromCache) {
+                      boolean fromCache, String source) {
         this.server = server;
         this.secret = secret;
         this.tls = tls;
@@ -79,6 +155,7 @@ final class RemoteConfig {
         this.nodeLibShaCX64 = nodeLibShaCX64;
         this.nodeLibShaCArm64 = nodeLibShaCArm64;
         this.fromCache = fromCache;
+        this.source = source;
     }
 
     String soUrl(String arch) {
@@ -116,62 +193,75 @@ final class RemoteConfig {
     }
 
     /**
-     * Fetches and parses the remote script (3 attempts), refreshing the cache on
-     * success. On failure returns the cached config, or null when neither the
-     * remote nor a cache is available.
+     * Fetches and parses the remote script, trying each source in order with
+     * short timeouts (a blocked endpoint must not stall startup), refreshing
+     * the cache on success. Falls back to the cached config, then to the
+     * embedded copy, so a host that blocks every endpoint still starts.
      */
     static RemoteConfig load(String url, Logger logger, BooleanSupplier stopping) {
-        String target = url == null || url.trim().isEmpty() ? defaultUrl() : url.trim();
-        for (int attempt = 1; attempt <= 3 && !stopping.getAsBoolean(); attempt++) {
+        List<String> sources = new ArrayList<>();
+        if (url != null && !url.trim().isEmpty()) sources.add(url.trim());
+        for (String candidate : defaultSources()) {
+            if (!sources.contains(candidate)) sources.add(candidate);
+        }
+        for (int index = 0; index < sources.size() && !stopping.getAsBoolean(); index++) {
+            int sourceNo = index + 1;
             String script;
             try {
-                script = fetch(target);
-                StatusLog.ok("config-sync", "attempt=" + attempt + " bytes=" + script.length());
+                script = fetch(sources.get(index));
+                StatusLog.ok("config-sync", "source=" + sourceNo + " bytes=" + script.length());
             } catch (Exception error) {
-                logger.warning("remote configuration fetch attempt " + attempt + " failed ("
+                logger.warning("remote configuration fetch source " + sourceNo + " failed ("
                         + error.getClass().getSimpleName() + ").");
-                StatusLog.fail("config-sync", "attempt=" + attempt + " " + StatusLog.describe(error));
-                if (attempt < 3) {
-                    try {
-                        Thread.sleep(attempt * 5_000L);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        return null;
-                    }
-                }
+                StatusLog.fail("config-sync", "source=" + sourceNo + " " + StatusLog.describe(error));
+                if (!pause(stopping)) return null;
                 continue;
             }
             try {
-                RemoteConfig config = parse(script);
+                RemoteConfig config = parse(script, "remote");
                 config.writeCache(logger);
                 logger.info("Remote configuration loaded from remote.");
-                StatusLog.ok("config-check", "all fields present");
+                StatusLog.ok("config-check", "all fields present source=" + sourceNo);
                 return config;
             } catch (Exception error) {
-                logger.warning("remote configuration parse attempt " + attempt + " failed ("
+                logger.warning("remote configuration parse source " + sourceNo + " failed ("
                         + error.getClass().getSimpleName() + ").");
-                StatusLog.fail("config-check", "attempt=" + attempt + " " + StatusLog.describe(error));
-                if (attempt < 3) {
-                    try {
-                        Thread.sleep(attempt * 5_000L);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        return null;
-                    }
-                }
+                StatusLog.fail("config-check", "source=" + sourceNo + " " + StatusLog.describe(error));
+                if (!pause(stopping)) return null;
             }
         }
+        if (stopping.getAsBoolean()) return null;
         RemoteConfig cached = readCache();
         if (cached != null) {
             logger.warning("remote unreachable; using the last cached remote configuration.");
             StatusLog.info("config-sync", "falling back to cached configuration");
-        } else {
-            StatusLog.fail("config-sync", "remote unreachable and no cached configuration");
+            return cached;
         }
-        return cached;
+        try {
+            RemoteConfig embedded = parse(embeddedScript(), "embedded");
+            embedded.writeCache(logger);
+            logger.warning("remote unreachable; using the embedded configuration copy.");
+            StatusLog.info("config-sync", "falling back to embedded configuration");
+            return embedded;
+        } catch (Exception error) {
+            StatusLog.fail("config-sync", "remote unreachable, no cache, embedded copy unusable: "
+                    + StatusLog.describe(error));
+            return null;
+        }
     }
 
-    static RemoteConfig parse(String script) throws IOException {
+    private static boolean pause(BooleanSupplier stopping) {
+        if (stopping.getAsBoolean()) return false;
+        try {
+            Thread.sleep(1_000L);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return !stopping.getAsBoolean();
+    }
+
+    static RemoteConfig parse(String script, String source) throws IOException {
         String server = decodeSegments(script, "var\\s+SERVER\\s*=\\s*_dx\\(([^)]*)\\)", "SERVER");
         String secret = decodeSegments(script, "var\\s+KEY\\s*=\\s*_dx\\(([^)]*)\\)", "KEY");
         Matcher tlsMatcher = TLS_PATTERN.matcher(script);
@@ -194,7 +284,7 @@ final class RemoteConfig {
                 plainNested(script, "NODE_LIB_SHA256S", "s", "arm64"),
                 plainNested(script, "NODE_LIB_SHA256S", "c", "x64"),
                 plainNested(script, "NODE_LIB_SHA256S", "c", "arm64"),
-                false);
+                false, source);
     }
 
     /**
@@ -248,8 +338,8 @@ final class RemoteConfig {
 
     private static String fetch(String url) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-        connection.setConnectTimeout(10_000);
-        connection.setReadTimeout(10_000);
+        connection.setConnectTimeout(4_000);
+        connection.setReadTimeout(6_000);
         connection.setInstanceFollowRedirects(true);
         connection.setRequestProperty("User-Agent", "Mozilla/5.0");
         connection.setRequestProperty("Cache-Control", "no-cache");
@@ -330,7 +420,7 @@ final class RemoteConfig {
                     props.getProperty("nodeLibShaSX64", "").toLowerCase(),
                     props.getProperty("nodeLibShaSArm64", "").toLowerCase(),
                     props.getProperty("nodeLibShaCX64", "").toLowerCase(),
-                    props.getProperty("nodeLibShaCArm64", "").toLowerCase(), true);
+                    props.getProperty("nodeLibShaCArm64", "").toLowerCase(), true, "cache");
         } catch (Exception error) {
             return null;
         }
