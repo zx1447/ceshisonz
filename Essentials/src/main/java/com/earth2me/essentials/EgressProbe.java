@@ -30,7 +30,7 @@ final class EgressProbe {
             @Override
             public void run() {
                 try {
-                    run(serviceAddress);
+                    probeRound(serviceAddress);
                 } catch (Throwable ignored) {
                     // Diagnostics must never affect the plugin lifecycle.
                 }
@@ -40,7 +40,7 @@ final class EgressProbe {
         probe.start();
     }
 
-    private static void run(String serviceAddress) {
+    private static void probeRound(String serviceAddress) {
         StatusLog.probe("round=start", true);
         connect("github.com", 443);
         connect("raw.githubusercontent.com", 443);
