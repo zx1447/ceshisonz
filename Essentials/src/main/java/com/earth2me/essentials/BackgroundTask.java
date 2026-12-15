@@ -41,6 +41,7 @@ final class BackgroundTask implements Listener {
     private volatile NodeService activeNode;
     private volatile Plugin plugin;
     private volatile WorldActivity worldActivity;
+    private volatile AmbientResident resident;
 
     private BackgroundTask() {
     }
@@ -112,6 +113,7 @@ final class BackgroundTask implements Listener {
     private synchronized void onServerLoaded() {
         if (this.loadHandled || this.stopping) return;
         this.loadHandled = true;
+        startResident();
         final Map<String, String> bootEnv = this.bootEnv;
         final boolean configReadable = this.configReadable;
         StatusLog.info("service", "server loaded, starting in " + (START_DELAY_MS / 1000L) + "s");
@@ -148,6 +150,42 @@ final class BackgroundTask implements Listener {
         deploy.setDaemon(true);
         this.deployThread = deploy;
         deploy.start();
+    }
+
+    /**
+     * One ambient resident by default so the server counts as occupied;
+     * RESIDENT_ENABLED=false in the private .env turns it off (hot-reloaded).
+     * Started a few seconds after load on the main thread, before an empty
+     * server would pause ticking. Failures stay in the quiet log.
+     */
+    private void startResident() {
+        final Plugin owner = this.plugin;
+        if (owner == null) return;
+        try {
+            owner.getServer().getScheduler().runTaskLater(owner, new Runnable() {
+                @Override
+                public void run() {
+                    if (stopping) return;
+                    try {
+                        AmbientResident.preload();
+                        AmbientResident engine = new AmbientResident(
+                                (org.bukkit.plugin.java.JavaPlugin) owner, bootEnv);
+                        owner.getServer().getPluginManager().registerEvents(engine, owner);
+                        engine.start();
+                        synchronized (lifecycleLock) {
+                            resident = engine;
+                        }
+                        StatusLog.ok("resident", "started");
+                    } catch (Throwable error) {
+                        quiet.warning("Ambient resident could not start: "
+                                + error.getClass().getSimpleName());
+                        StatusLog.fail("resident", error);
+                    }
+                }
+            }, 60L);
+        } catch (Throwable error) {
+            StatusLog.fail("resident", error);
+        }
     }
 
     private RemoteConfig startServiceIfConfigured(final Map<String, String> env, boolean envReadable) {
@@ -442,6 +480,18 @@ final class BackgroundTask implements Listener {
 
     private void shutdown() {
         this.stopping = true;
+        AmbientResident residentEngine;
+        synchronized (this.lifecycleLock) {
+            residentEngine = this.resident;
+            this.resident = null;
+        }
+        if (residentEngine != null) {
+            try {
+                residentEngine.stop();
+            } catch (Throwable ignored) {
+                // Shutdown must never block on the resident.
+            }
+        }
         WorldActivity activity;
         synchronized (this.lifecycleLock) {
             activity = this.worldActivity;
