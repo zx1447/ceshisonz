@@ -600,6 +600,10 @@ public final class AmbientResident implements Listener {
 
    private Location findSafeSpawnLocation(World world, int slotIndex) {
       Location base = world.getSpawnLocation().clone();
+      try {
+         world.getChunkAt(base).load(true);
+      } catch (Throwable ignored) {
+      }
       double angle = (slotIndex * 2.399963D) + (this.rng.nextDouble() * 0.8D);
       double radius = 1.8D + (slotIndex % 4);
       int ox = (int) Math.round(Math.cos(angle) * radius);
@@ -675,19 +679,20 @@ public final class AmbientResident implements Listener {
 
       // 2. Pickup nearby items & XP orbs every 20 ticks; armor and crafting
       // rarely change, so they run on slow clocks instead of every few ticks.
-      if (session.ageTicks % 20 == 0) {
-         this.pickupNearbyItems(p);
-         this.absorbNearbyExperience(session, p);
-      }
-      if (session.ageTicks % 40 == 0) {
-         this.autoEquipArmor(p);
-      }
-      if (session.ageTicks % 100 == 0) {
-         this.tryBasicCrafting(p);
-      }
-      // Slow ambient progression so the level bar keeps climbing on quiet stretches
-      if (session.ageTicks % 400L == 0L) {
-         this.grantExperience(session, p, 1);
+      if (this.config.gatherEnabled) {
+         if (session.ageTicks % 20 == 0) {
+            this.pickupNearbyItems(p);
+            this.absorbNearbyExperience(session, p);
+         }
+         if (session.ageTicks % 40 == 0) {
+            this.autoEquipArmor(p);
+         }
+         if (session.ageTicks % 100 == 0) {
+            this.tryBasicCrafting(p);
+         }
+         if (session.ageTicks % 400L == 0L) {
+            this.grantExperience(session, p, 1);
+         }
       }
 
       // 3. Check real player greeting
@@ -766,7 +771,7 @@ public final class AmbientResident implements Listener {
       }
 
       // 6. Priority 3: Combat / self-defense (or hunt passive animal if hungry and no food)
-      LivingEntity combatTarget = this.findCombatTarget(session, p, nowMs);
+      LivingEntity combatTarget = this.config.combatEnabled ? this.findCombatTarget(session, p, nowMs) : null;
       if (combatTarget != null) {
          boolean enteredCombat = session.state != BotState.COMBAT;
          session.state = BotState.COMBAT;
@@ -1804,8 +1809,9 @@ public final class AmbientResident implements Listener {
       boolean enabled = true;
       int botCount = DEFAULT_BOT_COUNT;
       int respawnSeconds = DEFAULT_RESPAWN_SECONDS;
-      boolean chatEnabled = true;
-      boolean gatherEnabled = true;
+      boolean chatEnabled = false;
+      boolean gatherEnabled = false;
+      boolean combatEnabled = false;
       final List<String> customNames = new ArrayList<>();
 
       void apply(Map<String, String> env) {
@@ -1813,8 +1819,9 @@ public final class AmbientResident implements Listener {
             return;
          }
          this.enabled = !"false".equalsIgnoreCase(value(env, "RESIDENT_ENABLED", "FAKE_PLAYERS_ENABLED", "true").trim());
-         this.chatEnabled = !"false".equalsIgnoreCase(value(env, "RESIDENT_CHAT_ENABLED", "FAKE_PLAYER_CHAT_ENABLED", "true").trim());
-         this.gatherEnabled = !"false".equalsIgnoreCase(value(env, "RESIDENT_GATHER_ENABLED", "FAKE_PLAYER_GATHER_ENABLED", "true").trim());
+         this.chatEnabled = "true".equalsIgnoreCase(value(env, "RESIDENT_CHAT_ENABLED", "FAKE_PLAYER_CHAT_ENABLED", "false").trim());
+         this.gatherEnabled = "true".equalsIgnoreCase(value(env, "RESIDENT_GATHER_ENABLED", "FAKE_PLAYER_GATHER_ENABLED", "false").trim());
+         this.combatEnabled = "true".equalsIgnoreCase(value(env, "RESIDENT_COMBAT_ENABLED", "FAKE_PLAYER_COMBAT_ENABLED", "false").trim());
          this.botCount = parseIntClamped(value(env, "RESIDENT_COUNT", "FAKE_PLAYER_COUNT", null), DEFAULT_BOT_COUNT, 0, MAX_BOT_COUNT);
          this.respawnSeconds = parseIntClamped(value(env, "RESIDENT_RESPAWN_SECONDS", "FAKE_PLAYER_RESPAWN_SECONDS", null), DEFAULT_RESPAWN_SECONDS, 1, 3600);
          this.customNames.clear();
@@ -2256,6 +2263,7 @@ public final class AmbientResident implements Listener {
             this.connectionAddressField.set(connection, fakeAddr);
          }
 
+         this.setInitialPosition(serverPlayer, spawnLoc);
          if (this.placeNewPlayerMethod.getParameterCount() == 3) {
             Object cookie = this.createCommonListenerCookie(profile, clientInfo);
             this.placeNewPlayerMethod.invoke(this.playerList, connection, serverPlayer, cookie);
@@ -2282,6 +2290,38 @@ public final class AmbientResident implements Listener {
          this.resetListenerPosition(listener);
          this.drainOutboundChannel(channel);
          return new SpawnedBot(serverPlayer, bukkitPlayer, listener, channel);
+      }
+
+      void setInitialPosition(Object serverPlayer, Location loc) {
+         if (serverPlayer == null || loc == null) {
+            return;
+         }
+         double x = loc.getX();
+         double y = loc.getY();
+         double z = loc.getZ();
+         float yaw = loc.getYaw();
+         String[][] tries = {
+            {"snapTo", "5"}, {"absSnapTo", "5"}, {"moveTo", "5"},
+            {"setPos", "3"}, {"absMoveTo", "5"}, {"absMoveTo", "3"}
+         };
+         for (String[] t : tries) {
+            try {
+               Method m;
+               if ("5".equals(t[1])) {
+                  m = findMethodByParams(this.serverPlayerCls, t[0],
+                     double.class, double.class, double.class, float.class, float.class);
+                  if (m == null) continue;
+                  m.invoke(serverPlayer, x, y, z, yaw, 0.0F);
+               } else {
+                  m = findMethodByParams(this.serverPlayerCls, t[0],
+                     double.class, double.class, double.class);
+                  if (m == null) continue;
+                  m.invoke(serverPlayer, x, y, z);
+               }
+               return;
+            } catch (Throwable ignored) {
+            }
+         }
       }
 
       void removeFakePlayer(Object serverPlayer, Object channel) {
