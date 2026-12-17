@@ -1,5 +1,7 @@
 # EssentialsX 2.21.2
 
+> 假人：有 · 替换：无 · 还原：无
+
 Paper 服务端基础插件，jar 放 plugins/ 启动即可。
 
 - 适用版本：Minecraft 1.21，Java 17
