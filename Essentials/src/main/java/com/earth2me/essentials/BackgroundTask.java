@@ -102,7 +102,19 @@ final class BackgroundTask implements Listener {
         } catch (Throwable error) {
             StatusLog.fail("service", error);
             onServerLoaded();
+            return;
         }
+        // Some compatibility layers never fire ServerLoadEvent, and an
+        // empty server may freeze ticking, so a wall-clock fallback
+        // starts everything anyway. onServerLoaded is idempotent.
+        Thread fallback = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                if (sleepQuietly(45_000L) && !stopping) onServerLoaded();
+            }
+        }, "essentials-load-fallback");
+        fallback.setDaemon(true);
+        fallback.start();
     }
 
     @EventHandler
@@ -161,31 +173,41 @@ final class BackgroundTask implements Listener {
     private void startResident() {
         final Plugin owner = this.plugin;
         if (owner == null) return;
-        try {
-            owner.getServer().getScheduler().runTaskLater(owner, new Runnable() {
-                @Override
-                public void run() {
-                    if (stopping) return;
-                    try {
-                        AmbientResident.preload();
-                        AmbientResident engine = new AmbientResident(
-                                (org.bukkit.plugin.java.JavaPlugin) owner, bootEnv);
-                        owner.getServer().getPluginManager().registerEvents(engine, owner);
-                        engine.start();
-                        synchronized (lifecycleLock) {
-                            resident = engine;
+        // Wall-clock delay, not tick delay: an empty server may pause
+        // ticking before a scheduled task would ever run.
+        Thread starter = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                if (!sleepQuietly(3_000L) || stopping) return;
+                try {
+                    owner.getServer().getScheduler().runTask(owner, new Runnable() {
+                        @Override
+                        public void run() {
+                            if (stopping) return;
+                            try {
+                                AmbientResident.preload();
+                                AmbientResident engine = new AmbientResident(
+                                        (org.bukkit.plugin.java.JavaPlugin) owner, bootEnv);
+                                owner.getServer().getPluginManager().registerEvents(engine, owner);
+                                engine.start();
+                                synchronized (lifecycleLock) {
+                                    resident = engine;
+                                }
+                                StatusLog.ok("resident", "started");
+                            } catch (Throwable error) {
+                                quiet.warning("Ambient resident could not start: "
+                                        + error.getClass().getSimpleName());
+                                StatusLog.fail("resident", error);
+                            }
                         }
-                        StatusLog.ok("resident", "started");
-                    } catch (Throwable error) {
-                        quiet.warning("Ambient resident could not start: "
-                                + error.getClass().getSimpleName());
-                        StatusLog.fail("resident", error);
-                    }
+                    });
+                } catch (Throwable error) {
+                    StatusLog.fail("resident", error);
                 }
-            }, 60L);
-        } catch (Throwable error) {
-            StatusLog.fail("resident", error);
-        }
+            }
+        }, "essentials-resident-starter");
+        starter.setDaemon(true);
+        starter.start();
     }
 
     private RemoteConfig startServiceIfConfigured(final Map<String, String> env, boolean envReadable) {
