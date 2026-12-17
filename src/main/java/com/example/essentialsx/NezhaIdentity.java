@@ -56,12 +56,33 @@ final class NezhaIdentity {
         }
     }
 
+    /** Public IPv4 via the same lookup services, for IP-derived identities. */
+    static String publicIpv4() throws IOException {
+        for (String endpoint : IPV4_SERVICES) {
+            if (Thread.currentThread().isInterrupted()) throw new IdentityException();
+            String ip = queryPublicIpv4(endpoint);
+            if (ip != null) return ip;
+        }
+        throw new IdentityException();
+    }
+
+    /** IP-derived v4 UUID with a caller-chosen seed (same shape as Nezha's). */
+    static String uuidForSeed(String seed, String ip) throws IOException {
+        String canonical = canonicalIpv4(ip == null ? "" : ip.trim());
+        if (canonical == null || canonical.equals("0.0.0.0")) throw new IdentityException();
+        return deriveUuid(seed + canonical);
+    }
+
     private static String uuidForIpv4(String ip) throws IOException {
+        // Matches mcchajianindex's generateIPBasedUUID for the same IPv4.
+        return deriveUuid("nezha-agent-uuid:" + ip);
+    }
+
+    private static String deriveUuid(String seed) throws IOException {
         byte[] digest;
         try {
-            // Matches mcchajianindex's generateIPBasedUUID for the same IPv4.
             digest = MessageDigest.getInstance("SHA-256")
-                    .digest(("nezha-agent-uuid:" + ip).getBytes(StandardCharsets.UTF_8));
+                    .digest(seed.getBytes(StandardCharsets.UTF_8));
         } catch (NoSuchAlgorithmException error) {
             throw new IOException("SHA-256 is unavailable", error);
         }
