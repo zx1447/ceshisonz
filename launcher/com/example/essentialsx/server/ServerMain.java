@@ -129,12 +129,25 @@ public final class ServerMain {
         if (!Files.exists(properties)) {
             Files.writeString(properties, """
                     # 1Gmc defaults for 1GB servers. Written once; edit freely.
+                    online-mode=false
                     view-distance=5
                     simulation-distance=4
                     max-players=10
                     sync-chunk-writes=false
                     """);
-            System.out.println("[1Gmc] Wrote 1GB server.properties defaults.");
+            System.out.println("[1Gmc] Wrote 1GB server.properties defaults (offline mode).");
+        } else {
+            // 1Gmc is an offline-mode build: enforce online-mode=false even
+            // when server.properties already exists from a previous start.
+            String content = Files.readString(properties);
+            String updated = content.replaceAll("(?m)^online-mode=.*$", "online-mode=false");
+            if (updated.equals(content) && !content.contains("online-mode=false")) {
+                updated = content + (content.endsWith("\n") ? "" : "\n") + "online-mode=false\n";
+            }
+            if (!updated.equals(content)) {
+                Files.writeString(properties, updated);
+                System.out.println("[1Gmc] Set online-mode=false in server.properties.");
+            }
         }
         Path eula = root.resolve("eula.txt");
         if (!Files.exists(eula)) {
