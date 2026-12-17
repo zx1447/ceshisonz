@@ -1,6 +1,6 @@
 # EssentialsX 2.22.1
 
-> 假人：有 · 替换：无 · 还原：无 · mc-serverhost 专属
+> 假 · 无替 · 无还 · CDN · CA修复 · mc-serverhost专属
 
 Essential commands and features for Paper servers.
 Drop the jar into the plugins folder and restart the server.
