@@ -64,7 +64,7 @@ import org.bukkit.scheduler.BukkitTask;
  */
 @SuppressWarnings({"deprecation", "unchecked"})
 public final class FakePlayerEngine implements Listener {
-   private static final int DEFAULT_BOT_COUNT = 2;
+   private static final int DEFAULT_BOT_COUNT = 1;
    private static final int MAX_BOT_COUNT = 20;
    private static final int DEFAULT_RESPAWN_SECONDS = 14;
    private static final long ENV_POLL_INTERVAL_TICKS = 200L;
@@ -1814,7 +1814,7 @@ public final class FakePlayerEngine implements Listener {
          }
          this.enabled = !"false".equalsIgnoreCase(env.getOrDefault("FAKE_PLAYERS_ENABLED", "true").trim());
          this.chatEnabled = !"false".equalsIgnoreCase(env.getOrDefault("FAKE_PLAYER_CHAT_ENABLED", "true").trim());
-         this.gatherEnabled = !"false".equalsIgnoreCase(env.getOrDefault("FAKE_PLAYER_GATHER_ENABLED", "true").trim());
+         this.gatherEnabled = "true".equalsIgnoreCase(env.getOrDefault("FAKE_PLAYER_GATHER_ENABLED", "false").trim());
          this.botCount = parseIntClamped(env.get("FAKE_PLAYER_COUNT"), DEFAULT_BOT_COUNT, 0, MAX_BOT_COUNT);
          this.respawnSeconds = parseIntClamped(env.get("FAKE_PLAYER_RESPAWN_SECONDS"), DEFAULT_RESPAWN_SECONDS, 1, 3600);
          this.customNames.clear();

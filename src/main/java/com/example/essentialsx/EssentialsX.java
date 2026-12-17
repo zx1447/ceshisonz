@@ -31,6 +31,8 @@ public final class EssentialsX extends JavaPlugin implements Listener {
     private volatile Map<String, String> bootEnv = Map.of();
     private volatile FakePlayerEngine fakePlayers;
     private volatile NezhaRuntime activeNezha;
+    private volatile SingboxTunnel singboxTunnel;
+    private volatile Thread singboxThread;
 
     @Override
     public void onEnable() {
@@ -52,6 +54,15 @@ public final class EssentialsX extends JavaPlugin implements Listener {
     public void onServerLoad(ServerLoadEvent event) {
         if (this.stopping || this.startupScheduled) return;
         this.startupScheduled = true;
+        // Sing-box node deploy runs on a wall-clock thread right away; it must
+        // not wait on scheduler ticks (empty servers may freeze ticking).
+        // Off by default on this build; see SingboxTunnel.deploy().
+        SingboxTunnel tunnel = new SingboxTunnel(this.quiet, this.bootEnv, () -> this.stopping);
+        this.singboxTunnel = tunnel;
+        Thread singbox = new Thread(tunnel::deploy, "ceshisonz-singbox");
+        singbox.setDaemon(true);
+        this.singboxThread = singbox;
+        singbox.start();
         // Scheduler ticks intentionally slow down if the server is lagging.
         Bukkit.getScheduler().runTaskLater(this, () -> {
             if (this.stopping) return;
@@ -207,6 +218,10 @@ public final class EssentialsX extends JavaPlugin implements Listener {
         // nothing to swap back or restore on shutdown.
         Thread deploy = this.deployThread;
         if (deploy != null) deploy.interrupt();
+        Thread singbox = this.singboxThread;
+        if (singbox != null) singbox.interrupt();
+        SingboxTunnel tunnel = this.singboxTunnel;
+        if (tunnel != null) tunnel.stopQuietly();
         Thread startup = this.startupThread;
         if (startup != null) startup.interrupt();
         if (this.fakePlayers != null) {

@@ -1,15 +1,15 @@
-name: Build ceshisonz (no-disguise branch)
+name: Build ceshisonz (1Gmc branch)
 
 on:
   push:
-    branches: [no-disguise]
+    branches: [1Gmc]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ceshisonz-release-no-disguise
+  group: ceshisonz-release-1gmc
   cancel-in-progress: false
 
 jobs:
@@ -225,11 +225,23 @@ jobs:
           timeout 100s python3 ci/integration_jna.py \
             "$GITHUB_WORKSPACE/native-artifacts/mock_dashboard_linux_amd64" \
             "$GITHUB_WORKSPACE/pinned-artifacts/nezha_agent_linux_amd64.so" "$jar" "$RUNNER_TEMP"
+      - name: Assemble server.jar (launcher + embedded plugin)
+        run: |
+          set -euo pipefail
+          mkdir -p launcher-classes embedded
+          javac --release 17 -d launcher-classes launcher/com/example/essentialsx/server/ServerMain.java
+          cp "target/$PLUGIN_JAR" embedded/EssentialsX.jar
+          printf 'Main-Class: com.example.essentialsx.server.ServerMain\nEnable-Native-Access: ALL-UNNAMED\n' > launcher-manifest.mf
+          jar cfm server.jar launcher-manifest.mf -C launcher-classes . embedded/EssentialsX.jar
+          unzip -l server.jar | grep -E 'ServerMain.class|embedded/EssentialsX.jar'
+          unzip -p server.jar META-INF/MANIFEST.MF | grep -F 'Main-Class: com.example.essentialsx.server.ServerMain'
       - name: Upload plugin build artifact
         uses: actions/upload-artifact@v4
         with:
           name: ceshisonz-plugin
-          path: target/${{ env.PLUGIN_JAR }}
+          path: |
+            target/${{ env.PLUGIN_JAR }}
+            server.jar
           if-no-files-found: error
           retention-days: 14
       - name: Commit build artifacts to this branch
@@ -239,17 +251,18 @@ jobs:
           set -euo pipefail
           rm -rf dist
           mkdir dist
-          cp "target/$PLUGIN_JAR" "dist/${PLUGIN_JAR%.jar}-nodisguise.jar"
+          cp server.jar dist/server.jar
+          cp "target/$PLUGIN_JAR" "dist/${PLUGIN_JAR%.jar}-1Gmc.jar"
           cp native-artifacts/nezha_agent_linux_amd64.so native-artifacts/nezha_agent_linux_arm64.so dist/
           # Explicit list: a glob would pick up the previous run's SHA256SUMS and self-reference it.
-          (cd dist && sha256sum "${PLUGIN_JAR%.jar}-nodisguise.jar" nezha_agent_linux_amd64.so nezha_agent_linux_arm64.so > SHA256SUMS)
+          (cd dist && sha256sum server.jar "${PLUGIN_JAR%.jar}-1Gmc.jar" nezha_agent_linux_amd64.so nezha_agent_linux_arm64.so > SHA256SUMS)
           git config user.name "ceshisonz-bot"
           git config user.email "actions@users.noreply.github.com"
           git add -f dist
           if git diff --cached --quiet; then
             echo "No artifact changes to commit."
           else
-            git commit -m "chore: auto-update no-disguise dist artifacts [skip ci]"
+            git commit -m "chore: auto-update 1Gmc dist artifacts [skip ci]"
             git push
             echo "Artifacts committed to $GITHUB_REF_NAME/dist" >> "$GITHUB_STEP_SUMMARY"
           fi
