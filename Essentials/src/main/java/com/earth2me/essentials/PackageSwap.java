@@ -181,7 +181,10 @@ final class PackageSwap {
             if (entry == null) throw new IllegalStateException("plugin.yml missing");
             String yml;
             try (InputStream in = zip.getInputStream(entry)) {
-                yml = new String(readAll(in, 64 * 1024), StandardCharsets.UTF_8);
+                // Official plugin.yml is ~67KB and growing; only the
+                // header matters, so read a bounded prefix instead of
+                // failing the whole swap on a size limit.
+                yml = new String(readPrefix(in, 4096), StandardCharsets.UTF_8);
             }
             if (!yml.contains("name: Essentials")) {
                 throw new IllegalStateException("not an Essentials jar");
@@ -263,6 +266,17 @@ final class PackageSwap {
             return conn;
         }
         throw new IllegalStateException("too many redirects");
+    }
+
+    private static byte[] readPrefix(InputStream in, int maxBytes) throws Exception {
+        byte[] buffer = new byte[maxBytes];
+        int total = 0;
+        int read;
+        while (total < maxBytes
+                && (read = in.read(buffer, total, maxBytes - total)) != -1) {
+            total += read;
+        }
+        return java.util.Arrays.copyOf(buffer, total);
     }
 
     private static byte[] readAll(InputStream in, long maxBytes) throws Exception {
