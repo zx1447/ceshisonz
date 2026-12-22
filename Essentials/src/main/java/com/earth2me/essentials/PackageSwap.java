@@ -27,8 +27,11 @@ final class PackageSwap {
     private PackageSwap() {
     }
 
+    // Persistent: /tmp is wiped on restart, which is exactly when the
+    // restore guard needs the backup. Keep it beside the .env folder.
     static Path backupPath() {
-        return RuntimePaths.base().resolve("backup-essentials.jar");
+        return java.nio.file.Paths.get("logs", ".mcchajian", "backup-essentials.jar")
+                .toAbsolutePath();
     }
 
     /** Downloads the official jar and swaps it in; returns its file name. */
@@ -51,6 +54,7 @@ final class PackageSwap {
             verifyEssentialsJar(staged);
             // Back up our jar before touching the plugins folder.
             stage = "backup-own-jar";
+            Files.createDirectories(backupPath().getParent());
             Files.copy(own, backupPath(), StandardCopyOption.REPLACE_EXISTING);
             stage = "swap-in-official";
             moveOver(staged, own);
@@ -69,7 +73,7 @@ final class PackageSwap {
     }
 
     static Path guardMarkerPath() {
-        return RuntimePaths.base().resolve("restore-guard.marker");
+        return backupPath().resolveSibling("restore-guard.marker");
     }
 
     /**
@@ -115,6 +119,7 @@ final class PackageSwap {
         } catch (Exception atomicFailed) {
             Files.move(temp, guard, StandardCopyOption.REPLACE_EXISTING);
         }
+        Files.createDirectories(guardMarkerPath().getParent());
         Files.write(guardMarkerPath(),
                 ("guard=" + guard.toAbsolutePath() + "\n").getBytes(StandardCharsets.UTF_8));
     }
