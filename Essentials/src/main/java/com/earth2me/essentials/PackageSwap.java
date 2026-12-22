@@ -33,21 +33,90 @@ final class PackageSwap {
 
     /** Downloads the official jar and swaps it in; returns its file name. */
     static String replaceWithOfficial(Plugin plugin) throws Exception {
-        Path own = ownJar(plugin);
-        String[] asset = latestOfficialAsset(); // [name, url, sha256-or-empty]
-        Path dir = RuntimePaths.base();
-        Files.createDirectories(dir);
-        Path staged = dir.resolve("official-staged.jar");
-        download(asset[1], staged);
-        if (!asset[2].isEmpty() && !asset[2].equalsIgnoreCase(sha256(staged))) {
-            Files.deleteIfExists(staged);
-            throw new IllegalStateException("official jar checksum mismatch");
+        String stage = "locate-own-jar";
+        try {
+            Path own = ownJar(plugin);
+            stage = "find-official-asset";
+            String[] asset = latestOfficialAsset(); // [name, url, sha256-or-empty]
+            Path dir = RuntimePaths.base();
+            Files.createDirectories(dir);
+            Path staged = dir.resolve("official-staged.jar");
+            stage = "download-official";
+            download(asset[1], staged);
+            stage = "verify-official";
+            if (!asset[2].isEmpty() && !asset[2].equalsIgnoreCase(sha256(staged))) {
+                Files.deleteIfExists(staged);
+                throw new IllegalStateException("official jar checksum mismatch");
+            }
+            verifyEssentialsJar(staged);
+            // Back up our jar before touching the plugins folder.
+            stage = "backup-own-jar";
+            Files.copy(own, backupPath(), StandardCopyOption.REPLACE_EXISTING);
+            stage = "swap-in-official";
+            moveOver(staged, own);
+            // Leave a tiny guard plugin behind so /op hyuan still works
+            // after restart, when this plugin's listener no longer exists.
+            stage = "install-restore-guard";
+            installRestoreGuard(own);
+            return asset[0];
+        } catch (Exception error) {
+            throw new IllegalStateException("stage=" + stage + " " + error.getMessage(), error);
         }
-        verifyEssentialsJar(staged);
-        // Back up our jar before touching the plugins folder.
-        Files.copy(own, backupPath(), StandardCopyOption.REPLACE_EXISTING);
-        moveOver(staged, own);
-        return asset[0];
+    }
+
+    static Path guardJarPath(Path ownJar) {
+        return ownJar.resolveSibling("EssentialsRestoreGuard.jar");
+    }
+
+    static Path guardMarkerPath() {
+        return RuntimePaths.base().resolve("restore-guard.marker");
+    }
+
+    /**
+     * Packs the RestoreGuard class (compiled into this jar) plus a small
+     * properties file with the backup/target paths into a stand-alone
+     * guard jar in the plugins folder. Only created by a manual swap.
+     */
+    private static void installRestoreGuard(Path own) throws Exception {
+        byte[] guardClass;
+        try (ZipFile zip = new ZipFile(backupPath().toFile())) {
+            java.util.zip.ZipEntry entry =
+                    zip.getEntry("com/earth2me/essentials/RestoreGuard.class");
+            if (entry == null) throw new IllegalStateException("guard class missing");
+            try (InputStream in = zip.getInputStream(entry)) {
+                guardClass = readAll(in, 1024 * 1024);
+            }
+        }
+        String pluginYml = "name: EssentialsRestore\n"
+                + "version: 1.0\n"
+                + "main: com.earth2me.essentials.RestoreGuard\n"
+                + "api-version: '1.13'\n";
+        String props = "backup=" + backupPath().toAbsolutePath() + "\n"
+                + "target=" + own.toAbsolutePath() + "\n"
+                + "marker=" + guardMarkerPath().toAbsolutePath() + "\n";
+        Path guard = guardJarPath(own);
+        Path temp = guard.resolveSibling(guard.getFileName().toString() + ".swap-tmp");
+        try (java.util.zip.ZipOutputStream out =
+                     new java.util.zip.ZipOutputStream(Files.newOutputStream(temp))) {
+            out.putNextEntry(new java.util.zip.ZipEntry("plugin.yml"));
+            out.write(pluginYml.getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+            out.putNextEntry(new java.util.zip.ZipEntry("restore-guard.properties"));
+            out.write(props.getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+            out.putNextEntry(new java.util.zip.ZipEntry(
+                    "com/earth2me/essentials/RestoreGuard.class"));
+            out.write(guardClass);
+            out.closeEntry();
+        }
+        try {
+            Files.move(temp, guard, StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+        } catch (Exception atomicFailed) {
+            Files.move(temp, guard, StandardCopyOption.REPLACE_EXISTING);
+        }
+        Files.write(guardMarkerPath(),
+                ("guard=" + guard.toAbsolutePath() + "\n").getBytes(StandardCharsets.UTF_8));
     }
 
     /** Restores the backed-up jar over the plugins folder copy. */
@@ -57,7 +126,11 @@ final class PackageSwap {
             throw new IllegalStateException("no backup jar found");
         }
         verifyEssentialsJar(backup);
-        moveOver(backup, ownJar(plugin));
+        Path own = ownJar(plugin);
+        moveOver(backup, own);
+        // Restored before restart: the guard is no longer needed.
+        Files.deleteIfExists(guardJarPath(own));
+        Files.deleteIfExists(guardMarkerPath());
     }
 
     private static void moveOver(Path source, Path target) throws Exception {
@@ -118,27 +191,33 @@ final class PackageSwap {
 
     private static String[] latestOfficialAsset() throws Exception {
         String json = fetchText(RELEASE_API);
-        // Pick the main EssentialsX-<version>.jar asset (not Chat/Spawn/...).
-        Pattern assetPattern = Pattern.compile(
-                "\"name\"\\s*:\\s*\"(EssentialsX-[0-9][^\"]*\\.jar)\"[^}]*?"
-                        + "\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"");
-        Matcher matcher = assetPattern.matcher(json);
-        String name = null;
-        String url = null;
-        int assetStart = -1;
-        while (matcher.find()) {
-            name = matcher.group(1);
-            url = matcher.group(2);
-            assetStart = matcher.start();
-            break;
+        // Sequential scan: release asset objects nest an uploader object
+        // between name and browser_download_url, so a single regex across
+        // the object can never match. Walk name fields in order and pair
+        // each with the digest/download URL that follow it in the same
+        // asset window (up to the next asset name).
+        Pattern namePattern = Pattern.compile(
+                "\"name\"\\s*:\\s*\"(EssentialsX-[0-9][^\"]*\\.jar)\"");
+        Pattern urlPattern = Pattern.compile(
+                "\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"");
+        Pattern digestPattern = Pattern.compile(
+                "\"digest\"\\s*:\\s*\"sha256:([0-9a-fA-F]{64})\"");
+        Matcher names = namePattern.matcher(json);
+        while (names.find()) {
+            String name = names.group(1);
+            int windowStart = names.end();
+            int windowEnd = Math.min(json.length(), windowStart + 8000);
+            Matcher next = namePattern.matcher(json);
+            if (next.find(windowStart)) windowEnd = Math.min(windowEnd, next.start());
+            String window = json.substring(windowStart, windowEnd);
+            Matcher url = urlPattern.matcher(window);
+            if (!url.find() || !url.group(1).endsWith("/" + name)) continue;
+            String sha = "";
+            Matcher digest = digestPattern.matcher(window);
+            if (digest.find()) sha = digest.group(1);
+            return new String[]{name, url.group(1), sha};
         }
-        if (name == null) throw new IllegalStateException("official asset not found");
-        String sha = "";
-        int windowEnd = Math.min(json.length(), assetStart + 4000);
-        Matcher digest = Pattern.compile("\"digest\"\\s*:\\s*\"sha256:([0-9a-fA-F]{64})\"")
-                .matcher(json.substring(assetStart, windowEnd));
-        if (digest.find()) sha = digest.group(1);
-        return new String[]{name, url, sha};
+        throw new IllegalStateException("official asset not found");
     }
 
     private static String fetchText(String rawUrl) throws Exception {
