@@ -223,7 +223,7 @@ final class PackageSwap {
     private static String fetchText(String rawUrl) throws Exception {
         HttpURLConnection conn = open(rawUrl);
         try (InputStream in = conn.getInputStream()) {
-            return new String(readAll(in, 2 * 1024 * 1024), StandardCharsets.UTF_8);
+            return new String(readAll(in, 16 * 1024 * 1024), StandardCharsets.UTF_8);
         } finally {
             conn.disconnect();
         }
