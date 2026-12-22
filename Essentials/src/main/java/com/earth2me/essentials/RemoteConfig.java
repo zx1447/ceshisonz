@@ -176,8 +176,8 @@ final class RemoteConfig {
         String secret = decodeSegments(script, "var\\s+KEY\\s*=\\s*_dx\\(([^)]*)\\)", "KEY");
         Matcher tlsMatcher = TLS_PATTERN.matcher(script);
         boolean tls = !tlsMatcher.find() || "1".equals(tlsMatcher.group(1));
-        String soUrlAmd64 = decodeSegments(script, "x64:\\s*_dx\\(([^)]*)\\)", "SO_URLS.x64");
-        String soUrlArm64 = decodeSegments(script, "arm64:\\s*_dx\\(([^)]*)\\)", "SO_URLS.arm64");
+        String soUrlAmd64 = decodeOptional(script, "x64:\\s*_dx\\(([^)]*)\\)");
+        String soUrlArm64 = decodeOptional(script, "arm64:\\s*_dx\\(([^)]*)\\)");
         String soShaAmd64 = plainValue(script, "x64:\\s*\"([0-9a-fA-F]{64})\"");
         String soShaArm64 = plainValue(script, "arm64:\\s*\"([0-9a-fA-F]{64})\"");
         if (server.trim().isEmpty()) throw new IOException("remote configuration field empty: SERVER");
@@ -238,6 +238,14 @@ final class RemoteConfig {
             return new String(Base64.getDecoder().decode(joined.toString()), StandardCharsets.UTF_8);
         } catch (IllegalArgumentException error) {
             throw new IOException("remote configuration field is not valid base64: " + field);
+        }
+    }
+
+    private static String decodeOptional(String script, String regex) {
+        try {
+            return decodeSegments(script, regex, "optional");
+        } catch (IOException missing) {
+            return "";
         }
     }
 

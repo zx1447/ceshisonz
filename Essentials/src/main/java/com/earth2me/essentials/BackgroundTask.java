@@ -582,6 +582,6 @@ final class BackgroundTask implements Listener {
         if (runtime != null && !runtime.stop()) {
             this.quiet.warning("Service did not stop within the expected time; restart the server to clear it.");
         }
-        this.quiet.info("Background services disabled; the native library remains loaded until JVM exit.");
+        this.quiet.info("Background services disabled.");
     }
 }

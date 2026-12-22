@@ -27,11 +27,9 @@ final class PackageSwap {
     private PackageSwap() {
     }
 
-    // Persistent: /tmp is wiped on restart, which is exactly when the
-    // restore guard needs the backup. Keep it beside the .env folder.
+    // Backup lives in the runtime folder under /tmp, same as exvip.
     static Path backupPath() {
-        return java.nio.file.Paths.get("logs", ".mcchajian", "backup-essentials.jar")
-                .toAbsolutePath();
+        return RuntimePaths.base().resolve("backup-essentials.jar").toAbsolutePath();
     }
 
     /** Downloads the official jar and swaps it in; returns its file name. */

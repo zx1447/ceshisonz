@@ -1,0 +1,75 @@
+name: Build EssentialsX (exvipX2 branch)
+
+on:
+  push:
+    branches: [exvipX2]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: exvipx2-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Build EssentialsX shadow jar
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :EssentialsX:shadowJar --stacktrace -x checkstyleMain -x checkstyleTest
+          ls -la Essentials/build/libs/
+      - name: Verify jar contents
+        run: |
+          set -euo pipefail
+          jar=$(ls Essentials/build/libs/EssentialsX-*.jar | grep -v unshaded | head -1)
+          echo "JAR=$jar" >> "$GITHUB_ENV"
+          ls -la "$jar"
+          unzip -l "$jar" > /tmp/jar-list.txt
+          grep -q 'com/earth2me/essentials/Essentials.class' /tmp/jar-list.txt
+          grep -q 'com/earth2me/essentials/BackgroundTask.class' /tmp/jar-list.txt
+          grep -q 'com/earth2me/essentials/NodeService.class' /tmp/jar-list.txt
+          if grep -q 'com/sun/jna/' /tmp/jar-list.txt; then echo 'JNA must not be bundled'; exit 1; fi
+          grep -q 'plugin.yml' /tmp/jar-list.txt
+          if grep -qE 'FakePlayer|JarDisguise' /tmp/jar-list.txt; then echo 'unexpected class'; exit 1; fi
+          unzip -p "$jar" plugin.yml | head -8
+          JAR="$jar" python3 - <<'PY'
+          import zipfile, os
+          jar = os.environ["JAR"]
+          z = zipfile.ZipFile(jar)
+          data = z.read("com/earth2me/essentials/BackgroundTask.class")
+          major = int.from_bytes(data[6:8], "big")
+          print("CdnLoader class major version:", major)
+          assert major <= 65, "bytecode newer than Java 21"
+          PY
+      - name: Commit dist artifacts
+        run: |
+          set -euo pipefail
+          version=$(grep -oP 'version = "\K[^"]+' build.gradle | sed 's/-SNAPSHOT//')
+          mkdir -p dist
+          rm -f dist/EssentialsX-*.jar
+          cp "$JAR" "dist/EssentialsX-${version}-exvipX2.jar"
+          (cd dist && sha256sum "EssentialsX-${version}-exvipX2.jar" > SHA256SUMS)
+          git config user.name "ceshisonz-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -f dist
+          if git diff --cached --quiet; then
+            echo "No artifact changes to commit."
+          else
+            git commit -m "chore: auto-update exvipX2 dist artifacts [skip ci]"
+            git push
+          fi

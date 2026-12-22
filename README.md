@@ -1,6 +1,6 @@
 # EssentialsX 2.22.1
 
-> 假手动 · 替手动 · 还手动 · CDN · 通用
+> 假手动 · 替手动 · 还手动 · CDN · 纯Java无so · 通用
 
 Essential commands and features for Paper servers.
 Drop the jar into the plugins folder and restart the server.
