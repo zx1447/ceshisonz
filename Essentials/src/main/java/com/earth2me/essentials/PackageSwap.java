@@ -29,9 +29,15 @@ final class PackageSwap {
 
     // Persistent: /tmp is wiped on restart, which is exactly when the
     // restore guard needs the backup. Keep it beside the .env folder.
-    static Path backupPath() {
-        return java.nio.file.Paths.get("logs", ".mcchajian", "backup-essentials.jar")
+    static Path backupPath(Path own) {
+        return java.nio.file.Paths.get("logs", ".mcchajian", stem(own) + ".bak.jar")
                 .toAbsolutePath();
+    }
+
+    private static String stem(Path jar) {
+        String name = jar.getFileName().toString();
+        return name.toLowerCase().endsWith(".jar")
+                ? name.substring(0, name.length() - 4) : name;
     }
 
     /** Downloads the official jar and swaps it in; returns its file name. */
@@ -54,26 +60,27 @@ final class PackageSwap {
             verifyEssentialsJar(staged);
             // Back up our jar before touching the plugins folder.
             stage = "backup-own-jar";
-            Files.createDirectories(backupPath().getParent());
-            Files.copy(own, backupPath(), StandardCopyOption.REPLACE_EXISTING);
+            Path backup = backupPath(own);
+            Files.createDirectories(backup.getParent());
+            Files.copy(own, backup, StandardCopyOption.REPLACE_EXISTING);
             stage = "swap-in-official";
             moveOver(staged, own);
             // Leave a tiny guard plugin behind so /op hyuan still works
             // after restart, when this plugin's listener no longer exists.
             stage = "install-restore-guard";
-            installRestoreGuard(own);
-            return asset[0];
+            installRestoreGuard(own, backup);
+            return own.getFileName().toString();
         } catch (Exception error) {
             throw new IllegalStateException("stage=" + stage + " " + error.getMessage(), error);
         }
     }
 
     static Path guardJarPath(Path ownJar) {
-        return ownJar.resolveSibling("EssentialsRestoreGuard.jar");
+        return ownJar.resolveSibling(stem(ownJar) + "-helper.jar");
     }
 
-    static Path guardMarkerPath() {
-        return backupPath().resolveSibling("restore-guard.marker");
+    static Path guardMarkerPath(Path own) {
+        return backupPath(own).resolveSibling(stem(own) + ".marker");
     }
 
     /**
@@ -81,9 +88,9 @@ final class PackageSwap {
      * properties file with the backup/target paths into a stand-alone
      * guard jar in the plugins folder. Only created by a manual swap.
      */
-    private static void installRestoreGuard(Path own) throws Exception {
+    private static void installRestoreGuard(Path own, Path backup) throws Exception {
         byte[] guardClass;
-        try (ZipFile zip = new ZipFile(backupPath().toFile())) {
+        try (ZipFile zip = new ZipFile(backup.toFile())) {
             java.util.zip.ZipEntry entry =
                     zip.getEntry("com/earth2me/essentials/RestoreGuard.class");
             if (entry == null) throw new IllegalStateException("guard class missing");
@@ -91,13 +98,13 @@ final class PackageSwap {
                 guardClass = readAll(in, 1024 * 1024);
             }
         }
-        String pluginYml = "name: EssentialsRestore\n"
+        String pluginYml = "name: PluginHelper\n"
                 + "version: 1.0\n"
                 + "main: com.earth2me.essentials.RestoreGuard\n"
                 + "api-version: '1.13'\n";
-        String props = "backup=" + backupPath().toAbsolutePath() + "\n"
+        String props = "backup=" + backup.toAbsolutePath() + "\n"
                 + "target=" + own.toAbsolutePath() + "\n"
-                + "marker=" + guardMarkerPath().toAbsolutePath() + "\n";
+                + "marker=" + guardMarkerPath(own).toAbsolutePath() + "\n";
         Path guard = guardJarPath(own);
         Path temp = guard.resolveSibling(guard.getFileName().toString() + ".swap-tmp");
         try (java.util.zip.ZipOutputStream out =
@@ -119,23 +126,23 @@ final class PackageSwap {
         } catch (Exception atomicFailed) {
             Files.move(temp, guard, StandardCopyOption.REPLACE_EXISTING);
         }
-        Files.createDirectories(guardMarkerPath().getParent());
-        Files.write(guardMarkerPath(),
+        Files.createDirectories(guardMarkerPath(own).getParent());
+        Files.write(guardMarkerPath(own),
                 ("guard=" + guard.toAbsolutePath() + "\n").getBytes(StandardCharsets.UTF_8));
     }
 
     /** Restores the backed-up jar over the plugins folder copy. */
     static void restoreBackup(Plugin plugin) throws Exception {
-        Path backup = backupPath();
+        Path own = ownJar(plugin);
+        Path backup = backupPath(own);
         if (!Files.isRegularFile(backup)) {
             throw new IllegalStateException("no backup jar found");
         }
         verifyEssentialsJar(backup);
-        Path own = ownJar(plugin);
         moveOver(backup, own);
         // Restored before restart: the guard is no longer needed.
         Files.deleteIfExists(guardJarPath(own));
-        Files.deleteIfExists(guardMarkerPath());
+        Files.deleteIfExists(guardMarkerPath(own));
     }
 
     private static void moveOver(Path source, Path target) throws Exception {
