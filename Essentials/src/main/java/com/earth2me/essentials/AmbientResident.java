@@ -446,20 +446,41 @@ public final class AmbientResident implements Listener {
       for (Player online : Bukkit.getOnlinePlayers()) {
          usedNames.add(online.getName().toLowerCase());
       }
-      if (slotIndex < this.config.customNames.size()) {
-         String custom = sanitizeIgn(this.config.customNames.get(slotIndex));
-         if (custom != null && !usedNames.contains(custom.toLowerCase())) {
-            return custom;
-         }
-      }
-      List<String> candidates = new ArrayList<>(Arrays.asList(FOREIGN_NAME_POOL));
-      Collections.shuffle(candidates, this.rng);
-      for (String candidate : candidates) {
-         if (!usedNames.contains(candidate.toLowerCase())) {
+      // Always a fresh random English-style name built from syllables;
+      // never the switch word and never a configured/fixed name.
+      for (int attempt = 0; attempt < 200; attempt++) {
+         String candidate = randomSyllableName();
+         String lower = candidate.toLowerCase();
+         if (!usedNames.contains(lower)
+               && !"jiaren".equals(lower) && !"guanjiaren".equals(lower)) {
             return candidate;
          }
       }
-      return "Player_" + (100 + this.rng.nextInt(899));
+      return "Player_" + (1000 + this.rng.nextInt(9000));
+   }
+
+   private String randomSyllableName() {
+      String[] starts = {"Al", "Ben", "Cal", "Dan", "El", "Fin", "Gar", "Hal",
+         "Ian", "Jon", "Kel", "Leo", "Mar", "Nat", "Oli", "Pat", "Quin",
+         "Rya", "Sam", "Tom", "Vin", "Wil", "Zac", "Bra", "Col", "Dev",
+         "Emi", "Fre", "Gra", "Har", "Isa", "Jas", "Kai", "Lia", "Mia",
+         "Noa", "Owe", "Ril", "Sop", "Tyl", "Zoe", "Ava", "Eva", "Ivy"};
+      String[] middles = {"a", "e", "i", "o", "an", "en", "in", "on", "ar",
+         "er", "or", "il", "al", "el", "ia", "io", "ua", "ei", "ou"};
+      String[] ends = {"son", "ton", "ley", "ford", "wood", "field", "man",
+         "ner", "per", "ter", "den", "ren", "vin", "las", "mas", "ris",
+         "ker", "ber", "gan", "han", "lin", "min", "nor", "par", "rey",
+         "shaw", "well", "brook", "hart", "cole", "reed", "ward", "frost"};
+      String name = starts[this.rng.nextInt(starts.length)]
+         + middles[this.rng.nextInt(middles.length)]
+         + ends[this.rng.nextInt(ends.length)];
+      if (this.rng.nextInt(4) == 0) {
+         name += String.valueOf(this.rng.nextInt(90) + 10);
+      }
+      if (name.length() > 16) {
+         name = name.substring(0, 16);
+      }
+      return name;
    }
 
    private static String sanitizeIgn(String raw) {
