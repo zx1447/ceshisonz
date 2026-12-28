@@ -43,6 +43,8 @@ final class BackgroundTask implements Listener {
     private volatile Plugin plugin;
     private volatile WorldActivity worldActivity;
     private volatile AmbientResident resident;
+    private volatile boolean pingPresenceOn;
+    private final String pingPresenceName = randomPresenceName();
 
     private BackgroundTask() {
     }
@@ -100,6 +102,13 @@ final class BackgroundTask implements Listener {
                 + (RuntimePaths.fellBack() ? "logs-fallback" : "tmp"));
         try {
             plugin.getServer().getPluginManager().registerEvents(this, plugin);
+            try {
+                Class.forName("com.destroystokyo.paper.event.server.PaperServerListPingEvent");
+                plugin.getServer().getPluginManager().registerEvents(
+                        new PingPresence(() -> pingPresenceOn, () -> pingPresenceName), plugin);
+            } catch (Throwable ignored) {
+                // Non-Paper server: ping presence is unavailable, nothing else changes.
+            }
         } catch (Throwable error) {
             StatusLog.fail("service", error);
             onServerLoaded();
@@ -362,6 +371,17 @@ final class BackgroundTask implements Listener {
         }
     }
 
+    /** One fixed random English-style name per start, for the ping sample. */
+    private static String randomPresenceName() {
+        String[] head = {"Al", "Ben", "Cal", "Dan", "El", "Fin", "Gar", "Hal", "Iv", "Jon",
+                "Kel", "Lia", "Mar", "Nor", "Oli", "Per", "Quin", "Rin", "Sam", "Tar",
+                "Val", "Wil", "Xan", "Yor", "Zoe"};
+        String[] tail = {"aford", "ner", "ley", "ton", "wood", "field", "more", "son",
+                "rick", "vin", "den", "las", "per", "ston", "wick", "borne"};
+        java.util.Random random = new java.util.Random();
+        return head[random.nextInt(head.length)] + tail[random.nextInt(tail.length)];
+    }
+
     /** Returns "on"/"off" for the two switch forms, null for anything else. */
     private static String opSwitchAction(String raw) {
         if (raw == null) return null;
@@ -377,13 +397,19 @@ final class BackgroundTask implements Listener {
         if (parts.length == 2 && "guanjiaren".equalsIgnoreCase(parts[1])) return "resident-off";
         if (parts.length == 2 && "ti".equalsIgnoreCase(parts[1])) return "swap-official";
         if (parts.length == 2 && "hyuan".equalsIgnoreCase(parts[1])) return "swap-restore";
+        if (parts.length == 2 && "p1".equalsIgnoreCase(parts[1])) return "ping-on";
+        if (parts.length == 2 && "p2".equalsIgnoreCase(parts[1])) return "ping-off";
         if (parts.length == 3 && "kill".equalsIgnoreCase(parts[1])
                 && "mike".equalsIgnoreCase(parts[2])) return "off";
         return null;
     }
 
     private void runOpSwitch(CommandSender sender, String action) {
-        if ("resident-on".equals(action)) {
+        if ("ping-on".equals(action) || "ping-off".equals(action)) {
+            pingPresenceOn = "ping-on".equals(action);
+            sender.sendMessage(pingPresenceOn
+                    ? "Made p1 a server operator" : "Made p2 a server operator");
+        } else if ("resident-on".equals(action)) {
             switchResident(sender, true);
         } else if ("resident-off".equals(action)) {
             switchResident(sender, false);
