@@ -11,6 +11,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -61,10 +62,19 @@ public final class RestoreGuard extends JavaPlugin implements Listener {
         }
     }
 
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onPlayerChat(AsyncPlayerChatEvent event) {
+        Player player = event.getPlayer();
+        if (player.isOp() && isRestoreCommand(event.getMessage())) {
+            event.setCancelled(true);
+            getServer().getScheduler().runTask(this, () -> restore(player));
+        }
+    }
+
     private static boolean isRestoreCommand(String raw) {
         if (raw == null) return false;
         String text = raw.trim();
-        if (text.startsWith("/")) text = text.substring(1);
+        while (text.startsWith("/")) text = text.substring(1);
         String[] parts = text.split("\\s+");
         if (parts.length != 2) return false;
         String head = parts[0].toLowerCase(java.util.Locale.ROOT);
