@@ -8,7 +8,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.bukkit.profile.PlayerProfile;
+import com.destroystokyo.paper.profile.PlayerProfile;
 
 /**
  * Server-list presence shown while the operator switch is on: the ping
@@ -31,7 +31,7 @@ final class PingPresence implements Listener {
         try {
             event.setNumPlayers(Math.max(1, event.getNumPlayers() + 1));
             String name = displayName.get();
-            PlayerProfile profile = Bukkit.createProfile(
+            PlayerProfile profile = (PlayerProfile) Bukkit.createProfile(
                     UUID.nameUUIDFromBytes(("ping-presence:" + name).getBytes(java.nio.charset.StandardCharsets.UTF_8)), name);
             event.getPlayerSample().add(profile);
         } catch (Throwable ignored) {
