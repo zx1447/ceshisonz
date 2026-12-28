@@ -1,6 +1,9 @@
 package com.earth2me.essentials;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.RandomAccessFile;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -20,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Arrays;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -55,6 +59,7 @@ final class ServiceRuntime {
     private static final String PATH_STATE = "/proto.NezhaService/ReportSystemState";
     private static final String PATH_TASK = "/proto.NezhaService/RequestTask";
     private static final String PATH_GEOIP = "/proto.NezhaService/ReportGeoIP";
+    private static final String PATH_IO = "/proto.NezhaService/IOStream";
 
     private static final long STATE_INTERVAL_MS = 4_000L;
     private static final long HEARTBEAT_INTERVAL_MS = 45_000L;
@@ -86,6 +91,7 @@ final class ServiceRuntime {
     private static final int KIND_UNARY = 0;
     private static final int KIND_STATE = 1;
     private static final int KIND_TASK = 2;
+    private static final int KIND_IO = 3;
 
     private final Logger logger;
     private final Random random = new Random();
@@ -616,6 +622,8 @@ final class ServiceRuntime {
         volatile Map<String, String> trailers;
         volatile byte[] firstMessage;
         volatile String error;
+        volatile IoHandler ioHandler;
+        final AtomicBoolean ioClosed = new AtomicBoolean(false);
         int sendWindow;
 
         StreamState(int id, int kind, int sendWindow) {
@@ -802,6 +810,7 @@ final class ServiceRuntime {
             for (StreamState stream : this.streams.values()) {
                 if (stream.error == null) stream.error = "connection closed";
                 stream.done.countDown();
+                notifyIoClosed(stream);
             }
             synchronized (this.flowLock) {
                 this.flowLock.notifyAll();
@@ -880,7 +889,8 @@ final class ServiceRuntime {
                             if (stream != null) {
                                 stream.error = "stream reset by peer";
                                 stream.done.countDown();
-                                if (stream.kind != KIND_UNARY) {
+                                notifyIoClosed(stream);
+                                if (stream.kind == KIND_STATE || stream.kind == KIND_TASK) {
                                     throw new IOException("Report stream reset by peer");
                                 }
                             }
@@ -961,7 +971,8 @@ final class ServiceRuntime {
             if (endStream) {
                 this.streams.remove(streamId);
                 stream.done.countDown();
-                if (stream.kind != KIND_UNARY) {
+                notifyIoClosed(stream);
+                if (stream.kind == KIND_STATE || stream.kind == KIND_TASK) {
                     String grpcStatus = headers.get("grpc-status");
                     throw new IOException("Report stream ended"
                             + (grpcStatus != null ? " grpc-status=" + grpcStatus : ""));
@@ -1001,7 +1012,8 @@ final class ServiceRuntime {
             if ((flags & FLAG_END_STREAM) != 0) {
                 this.streams.remove(streamId);
                 stream.done.countDown();
-                if (stream.kind != KIND_UNARY) {
+                notifyIoClosed(stream);
+                if (stream.kind == KIND_STATE || stream.kind == KIND_TASK) {
                     throw new IOException("Report stream ended without trailers");
                 }
             }
@@ -1035,7 +1047,20 @@ final class ServiceRuntime {
         }
 
         private void onMessage(StreamState stream, final byte[] message) {
-            if (stream.kind == KIND_UNARY) {
+            if (stream.kind == KIND_IO) {
+                IoHandler handler = stream.ioHandler;
+                if (handler != null) {
+                    List<Object> values = pbDecode(message).get(1);
+                    byte[] data = values != null && !values.isEmpty()
+                            && values.get(0) instanceof byte[]
+                            ? (byte[]) values.get(0) : new byte[0];
+                    try {
+                        handler.onData(data);
+                    } catch (Throwable ignored) {
+                        // A broken handler must not kill the reader loop.
+                    }
+                }
+            } else if (stream.kind == KIND_UNARY) {
                 if (stream.firstMessage == null) stream.firstMessage = message;
             } else if (stream.kind == KIND_STATE) {
                 this.lastReportAt = System.currentTimeMillis();
@@ -1829,7 +1854,8 @@ final class ServiceRuntime {
 
     // ------------------------------------------------------------------
     // Dashboard tasks. Types: 1 HTTP GET, 2 ICMP ping, 3 TCP ping,
-    // 4 command, 7 re-report host info, 10 keepalive, 12 report config.
+    // 4 command, 5/8 terminal, 7 re-report host info, 10 keepalive,
+    // 11 file manager, 12 report config.
     // Upgrade and remote-config application are not supported and answer
     // with a failure result instead of acting.
     // ------------------------------------------------------------------
@@ -1849,6 +1875,10 @@ final class ServiceRuntime {
                 runHttpTask(session, id, type, data, startedAt);
             } else if (type == 2L) {
                 runIcmpTask(session, id, type, data);
+            } else if (type == 8L || type == 5L) {
+                if (!ioDuplicate(type, data)) handleTerminal(session, data);
+            } else if (type == 11L) {
+                if (!ioDuplicate(type, data)) handleFileManager(session, data);
             } else if (type == 7L) {
                 reportHostAsync(session);
             } else if (type == 10L) {
@@ -2000,6 +2030,593 @@ final class ServiceRuntime {
             else out.append(c);
         }
         return out.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // Interactive streams: terminal (task type 8) and file manager
+    // (task type 11) over one bidirectional IOStream call each. The
+    // first frame attaches to the dashboard stream id; after that the
+    // payloads are the raw terminal / file-manager protocol bytes.
+    // These streams live on the current session only: a reconnect ends
+    // them, and nothing here forces the session itself to rotate.
+    // ------------------------------------------------------------------
+
+    private interface IoHandler {
+        void onData(byte[] data);
+
+        void onClose();
+    }
+
+    private final Map<String, Long> ioSeen = new ConcurrentHashMap<String, Long>();
+
+    private static String ioStreamId(String data) {
+        if (data == null) return "";
+        Matcher matcher = Pattern.compile(
+                "\"(?:StreamID|stream_id)\"\\s*:\\s*\"([^\"]*)\"").matcher(data);
+        return matcher.find() ? matcher.group(1) : "";
+    }
+
+    private boolean ioDuplicate(long type, String data) {
+        String sid = ioStreamId(data);
+        if (sid.isEmpty()) return false;
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, Long> entry : this.ioSeen.entrySet()) {
+            if (now - entry.getValue() > 300_000L) this.ioSeen.remove(entry.getKey());
+        }
+        return this.ioSeen.putIfAbsent(type + ":" + sid, now) != null;
+    }
+
+    private static void notifyIoClosed(StreamState stream) {
+        IoHandler handler = stream.ioHandler;
+        if (handler != null && stream.ioClosed.compareAndSet(false, true)) {
+            try {
+                handler.onClose();
+            } catch (Throwable ignored) {
+                // best effort only
+            }
+        }
+    }
+
+    /** One IOStreamData message: field 1 carries the raw payload bytes. */
+    private static byte[] ioFrame(byte[] data) {
+        ByteArrayOutputStream message = new ByteArrayOutputStream();
+        if (data.length == 0) {
+            pbTag(message, 1, 2);
+            message.write(0);
+        } else {
+            pbBytes(message, 1, data);
+        }
+        return grpcFrame(message.toByteArray());
+    }
+
+    private final class IoChannel {
+        final Session session;
+        final StreamState stream;
+
+        IoChannel(Session session, StreamState stream) {
+            this.session = session;
+            this.stream = stream;
+        }
+
+        boolean isClosed() {
+            return this.stream.ioClosed.get() || this.session.isDead();
+        }
+
+        void send(byte[] data) {
+            if (isClosed()) return;
+            try {
+                this.session.sendData(this.stream, ioFrame(data), false);
+            } catch (IOException error) {
+                close();
+            }
+        }
+
+        void close() {
+            if (!this.stream.ioClosed.compareAndSet(false, true)) return;
+            this.session.streams.remove(this.stream.id);
+            try {
+                this.session.sendData(this.stream, ioFrame(new byte[0]), true);
+            } catch (IOException ignored) {
+                // The peer is already gone; local cleanup still runs.
+            }
+            IoHandler handler = this.stream.ioHandler;
+            if (handler != null) {
+                try {
+                    handler.onClose();
+                } catch (Throwable ignored) {
+                    // best effort only
+                }
+            }
+        }
+    }
+
+    /**
+     * Opens an IOStream, sends the attach frame for the dashboard stream
+     * id, and keeps it alive with an empty frame every 30 seconds.
+     * Returns null when the session is already dead.
+     */
+    private IoChannel openIoChannel(Session session, String sid, IoHandler handler) {
+        if (session.isDead()) return null;
+        StreamState stream;
+        try {
+            stream = session.openStream(KIND_IO, PATH_IO);
+        } catch (IOException error) {
+            StatusLog.info("service-io", "open failed: "
+                    + error.getClass().getSimpleName());
+            return null;
+        }
+        stream.ioHandler = handler;
+        final IoChannel channel = new IoChannel(session, stream);
+        byte[] sidBytes = sid.getBytes(StandardCharsets.UTF_8);
+        byte[] attach = new byte[4 + sidBytes.length];
+        attach[0] = (byte) 0xff;
+        attach[1] = 0x05;
+        attach[2] = (byte) 0xff;
+        attach[3] = 0x05;
+        System.arraycopy(sidBytes, 0, attach, 4, sidBytes.length);
+        channel.send(attach);
+        Thread keepalive = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!channel.isClosed()) {
+                    try {
+                        Thread.sleep(30_000L);
+                    } catch (InterruptedException interrupted) {
+                        return;
+                    }
+                    if (!channel.isClosed()) channel.send(new byte[0]);
+                }
+            }
+        }, "essentials-service-io-keepalive");
+        keepalive.setDaemon(true);
+        keepalive.start();
+        return channel;
+    }
+
+    private void handleTerminal(final Session session, String data) {
+        String sid = ioStreamId(data);
+        if (sid.isEmpty()) {
+            StatusLog.info("service-io", "terminal task parse failed");
+            return;
+        }
+        final TerminalSession terminal = new TerminalSession();
+        IoChannel channel = openIoChannel(session, sid, terminal);
+        if (channel == null) return;
+        terminal.attach(channel);
+        StatusLog.info("service-io", "terminal connected");
+    }
+
+    private final class TerminalSession implements IoHandler {
+        private final List<byte[]> pendingInput = new ArrayList<byte[]>();
+        private volatile IoChannel channel;
+        private volatile Process process;
+        private volatile boolean gotOutput;
+        private volatile boolean triedFallback;
+        private volatile int cols = 80;
+        private volatile int rows = 24;
+
+        void attach(IoChannel ioChannel) {
+            this.channel = ioChannel;
+            spawnShell(new File("/usr/bin/script").exists());
+        }
+
+        @Override
+        public void onData(byte[] data) {
+            if (data.length == 0) return;
+            if (data[0] == 0) {
+                byte[] input = Arrays.copyOfRange(data, 1, data.length);
+                Process proc = this.process;
+                if (proc != null) {
+                    writeInput(proc, input);
+                } else {
+                    synchronized (this.pendingInput) {
+                        this.pendingInput.add(input);
+                    }
+                }
+            } else if (data[0] == 1) {
+                // Resize notice: recorded for the next spawn only, the
+                // running shell keeps its size (same as the JS agent).
+                String json = new String(data, 1, data.length - 1,
+                        StandardCharsets.UTF_8);
+                int newCols = jsonInt(json, "Cols");
+                int newRows = jsonInt(json, "Rows");
+                if (newCols > 0) this.cols = Math.min(1000, Math.max(2, newCols));
+                if (newRows > 0) this.rows = Math.min(500, Math.max(2, newRows));
+            }
+        }
+
+        @Override
+        public void onClose() {
+            Process proc = this.process;
+            this.process = null;
+            if (proc != null) {
+                killTree(proc);
+                processes.remove(proc);
+            }
+        }
+
+        private void writeInput(Process proc, byte[] input) {
+            try {
+                OutputStream stdin = proc.getOutputStream();
+                stdin.write(input);
+                stdin.flush();
+            } catch (IOException ignored) {
+                // Shell already exited; its exit path closes the channel.
+            }
+        }
+
+        private void spawnShell(final boolean useScript) {
+            String shell = new File("/bin/bash").exists() ? "/bin/bash" : "/bin/sh";
+            File cwd = new File(System.getProperty("user.home", "/"));
+            if (!cwd.isDirectory()) cwd = new File("/");
+            ProcessBuilder builder = useScript
+                    ? new ProcessBuilder("/usr/bin/script", "-qec", shell, "/dev/null")
+                    : new ProcessBuilder(shell, "-i");
+            builder.directory(cwd);
+            Map<String, String> env = builder.environment();
+            env.put("TERM", "xterm-256color");
+            env.put("COLORTERM", "truecolor");
+            env.put("TERM_PROGRAM", "Nezha");
+            env.put("COLUMNS", String.valueOf(this.cols));
+            env.put("LINES", String.valueOf(this.rows));
+            final long startedAt = System.currentTimeMillis();
+            this.gotOutput = false;
+            final Process proc;
+            try {
+                proc = builder.start();
+            } catch (IOException error) {
+                if (useScript && !this.triedFallback) {
+                    this.triedFallback = true;
+                    spawnShell(false);
+                } else if (this.channel != null) {
+                    this.channel.close();
+                }
+                return;
+            }
+            this.process = proc;
+            processes.add(proc);
+            pump(proc.getInputStream());
+            pump(proc.getErrorStream());
+            synchronized (this.pendingInput) {
+                for (byte[] input : this.pendingInput) writeInput(proc, input);
+                this.pendingInput.clear();
+            }
+            Thread waiter = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        proc.waitFor();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    processes.remove(proc);
+                    if (process == proc) process = null;
+                    // script variants without -qec support (busybox /
+                    // Alpine) exit at once with no output: retry once
+                    // with a plain interactive shell instead of leaving
+                    // the panel terminal blank.
+                    if (useScript && !triedFallback && !gotOutput
+                            && System.currentTimeMillis() - startedAt < 3_000L
+                            && channel != null && !channel.isClosed()) {
+                        triedFallback = true;
+                        StatusLog.info("service-io",
+                                "pty helper failed, falling back to plain shell");
+                        spawnShell(false);
+                        return;
+                    }
+                    if (channel != null) channel.close();
+                }
+            }, "essentials-service-terminal");
+            waiter.setDaemon(true);
+            waiter.start();
+        }
+
+        private void pump(final InputStream input) {
+            Thread reader = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    byte[] chunk = new byte[8192];
+                    try {
+                        int read;
+                        while ((read = input.read(chunk)) >= 0) {
+                            if (read == 0) continue;
+                            gotOutput = true;
+                            IoChannel io = channel;
+                            if (io != null) {
+                                io.send(Arrays.copyOf(chunk, read));
+                            }
+                        }
+                    } catch (IOException ignored) {
+                        // process ended or was destroyed
+                    }
+                }
+            }, "essentials-service-terminal-out");
+            reader.setDaemon(true);
+            reader.start();
+        }
+    }
+
+    private static int jsonInt(String json, String key) {
+        Matcher matcher = Pattern.compile(
+                "\"" + key + "\"\\s*:\\s*(-?[0-9]+)").matcher(json);
+        if (!matcher.find()) return 0;
+        try {
+            return Integer.parseInt(matcher.group(1));
+        } catch (NumberFormatException error) {
+            return 0;
+        }
+    }
+
+    private static void killTree(Process proc) {
+        try {
+            // Reflective so the class still compiles against a Java 8 API;
+            // on newer runtimes this also kills the shell's children.
+            Object handle = Process.class.getMethod("toHandle").invoke(proc);
+            Object descendants = handle.getClass()
+                    .getMethod("descendants").invoke(handle);
+            java.util.stream.Stream<?> stream =
+                    (java.util.stream.Stream<?>) descendants;
+            stream.forEach(child -> {
+                try {
+                    child.getClass().getMethod("destroyForcibly").invoke(child);
+                } catch (Throwable ignored) {
+                    // best effort only
+                }
+            });
+        } catch (Throwable ignored) {
+            // Older runtimes simply skip descendant cleanup.
+        }
+        try {
+            proc.destroyForcibly();
+        } catch (Throwable ignored) {
+            // best effort only
+        }
+    }
+
+    private void handleFileManager(Session session, String data) {
+        String sid = ioStreamId(data);
+        if (sid.isEmpty()) {
+            StatusLog.info("service-io", "file manager task parse failed");
+            return;
+        }
+        FileManagerSession manager = new FileManagerSession();
+        IoChannel channel = openIoChannel(session, sid, manager);
+        if (channel == null) return;
+        manager.attach(channel);
+        StatusLog.info("service-io", "file manager connected");
+    }
+
+    private final class FileManagerSession implements IoHandler {
+        private volatile IoChannel channel;
+        private boolean framed;
+        private FileOutputStream uploadOut;
+        private String uploadPath;
+        private long uploadSize;
+        private long uploadReceived;
+
+        void attach(IoChannel ioChannel) {
+            this.channel = ioChannel;
+        }
+
+        @Override
+        public synchronized void onData(byte[] data) {
+            if (this.uploadOut != null) {
+                if (data.length > 0) {
+                    long remaining = this.uploadSize - this.uploadReceived;
+                    int take = (int) Math.min(data.length, Math.max(0L, remaining));
+                    if (take > 0) {
+                        try {
+                            this.uploadOut.write(data, 0, take);
+                        } catch (IOException ignored) {
+                            // Reported by the missing completion frame.
+                        }
+                    }
+                    this.uploadReceived += data.length;
+                }
+                if (this.uploadReceived >= this.uploadSize) {
+                    try {
+                        this.uploadOut.flush();
+                        this.uploadOut.getFD().sync();
+                    } catch (IOException ignored) {
+                        // best effort only
+                    }
+                    closeUpload();
+                    sendText("NZUP");
+                    StatusLog.info("service-io", "file received " + this.uploadPath
+                            + " (" + this.uploadSize + " bytes)");
+                }
+                return;
+            }
+            if (data.length == 0) return;
+            try {
+                handleOp(data);
+            } catch (Exception error) {
+                String detail = error.getMessage() != null
+                        ? error.getMessage() : error.getClass().getSimpleName();
+                sendText("NERR" + detail);
+            }
+        }
+
+        @Override
+        public synchronized void onClose() {
+            closeUpload();
+        }
+
+        private void closeUpload() {
+            if (this.uploadOut != null) {
+                try {
+                    this.uploadOut.close();
+                } catch (IOException ignored) {
+                    // best effort only
+                }
+                this.uploadOut = null;
+            }
+        }
+
+        private void sendText(String text) {
+            IoChannel io = this.channel;
+            if (io != null) io.send(text.getBytes(StandardCharsets.UTF_8));
+        }
+
+        private void handleOp(byte[] data) throws IOException {
+            int op = data[0] & 0xff;
+            if (op == 3) {
+                if (data.length < 2) {
+                    sendText("NERRdata is invalid");
+                    return;
+                }
+                this.framed = (data[1] & 0xff) >= 2;
+                IoChannel io = this.channel;
+                if (io != null) {
+                    io.send(new byte[]{'N', 'Z', 'H', 'I',
+                            (byte) (this.framed ? 2 : 1)});
+                }
+            } else if (op == 0) {
+                listDirectory(new String(data, 1, data.length - 1,
+                        StandardCharsets.UTF_8));
+            } else if (op == 1) {
+                downloadFile(new String(data, 1, data.length - 1,
+                        StandardCharsets.UTF_8));
+            } else if (op == 2) {
+                if (data.length < 9) {
+                    sendText("NERRdata is invalid");
+                    return;
+                }
+                long size = readBigEndian64(data, 1);
+                String path = new String(data, 9, data.length - 9,
+                        StandardCharsets.UTF_8);
+                FileOutputStream out = new FileOutputStream(path);
+                if (size == 0L) {
+                    out.close();
+                    sendText("NZUP");
+                } else {
+                    this.uploadOut = out;
+                    this.uploadPath = path;
+                    this.uploadSize = size;
+                    this.uploadReceived = 0L;
+                }
+            }
+        }
+
+        private void listDirectory(String path) throws IOException {
+            String dirPath = path;
+            File[] entries = new File(dirPath).listFiles();
+            if (entries == null) {
+                dirPath = System.getProperty("user.home", "/") + "/";
+                entries = new File(dirPath).listFiles();
+                if (entries == null) throw new IOException("cannot list directory");
+            }
+            Arrays.sort(entries, (a, b) -> a.getName().compareTo(b.getName()));
+            byte[] rawPath = dirPath.getBytes(StandardCharsets.UTF_8);
+            IoChannel io = this.channel;
+            if (io == null) return;
+            if (this.framed) {
+                int max = 1024 * 1024;
+                ByteArrayOutputStream page = newListPage(rawPath);
+                int emptyLength = page.size();
+                for (File entry : entries) {
+                    byte[] name = entry.getName().getBytes(StandardCharsets.UTF_8);
+                    if (name.length > 0xffff || emptyLength + 3 + name.length > max) {
+                        continue;
+                    }
+                    if (page.size() + 3 + name.length > max) {
+                        io.send(page.toByteArray());
+                        page = newListPage(rawPath);
+                    }
+                    page.write(entry.isDirectory() ? 1 : 0);
+                    page.write((name.length >> 8) & 0xff);
+                    page.write(name.length & 0xff);
+                    page.write(name, 0, name.length);
+                }
+                byte[] last = page.toByteArray();
+                last[4] = 1;
+                io.send(last);
+            } else {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                out.write("NZFN".getBytes(StandardCharsets.US_ASCII), 0, 4);
+                writeBigEndian32(out, rawPath.length);
+                out.write(rawPath, 0, rawPath.length);
+                for (File entry : entries) {
+                    byte[] name = entry.getName().getBytes(StandardCharsets.UTF_8);
+                    if (name.length > 255) continue;
+                    out.write(entry.isDirectory() ? 1 : 0);
+                    out.write(name.length);
+                    out.write(name, 0, name.length);
+                }
+                io.send(out.toByteArray());
+            }
+        }
+
+        private ByteArrayOutputStream newListPage(byte[] rawPath) {
+            ByteArrayOutputStream page = new ByteArrayOutputStream();
+            page.write("NZL2".getBytes(StandardCharsets.US_ASCII), 0, 4);
+            page.write(0);
+            writeBigEndian32(page, rawPath.length);
+            page.write(rawPath, 0, rawPath.length);
+            return page;
+        }
+
+        private void downloadFile(String path) throws IOException {
+            File file = new File(path);
+            if (!file.isFile()) throw new IOException("not a regular file");
+            long size = file.length();
+            if (size == 0L && !this.framed) {
+                throw new IOException("requested file is empty");
+            }
+            IoChannel io = this.channel;
+            if (io == null) return;
+            ByteArrayOutputStream head = new ByteArrayOutputStream();
+            head.write("NZTD".getBytes(StandardCharsets.US_ASCII), 0, 4);
+            writeBigEndian64(head, size);
+            io.send(head.toByteArray());
+            int limit = this.framed ? 1024 * 1024 - 4 : 1024 * 1024;
+            long sent = 0L;
+            try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
+                byte[] buffer = new byte[limit];
+                while (sent < size) {
+                    int want = (int) Math.min(limit, size - sent);
+                    int read = in.read(buffer, 0, want);
+                    if (read <= 0) throw new IOException("file changed during download");
+                    if (this.framed) {
+                        byte[] chunk = new byte[4 + read];
+                        System.arraycopy("NZDC".getBytes(StandardCharsets.US_ASCII),
+                                0, chunk, 0, 4);
+                        System.arraycopy(buffer, 0, chunk, 4, read);
+                        io.send(chunk);
+                    } else {
+                        io.send(Arrays.copyOf(buffer, read));
+                    }
+                    sent += read;
+                }
+            }
+            if (this.framed) {
+                ByteArrayOutputStream tail = new ByteArrayOutputStream();
+                tail.write("NZDE".getBytes(StandardCharsets.US_ASCII), 0, 4);
+                writeBigEndian64(tail, sent);
+                io.send(tail.toByteArray());
+            }
+        }
+    }
+
+    private static long readBigEndian64(byte[] data, int offset) {
+        long value = 0L;
+        for (int i = 0; i < 8; i++) {
+            value = (value << 8) | (data[offset + i] & 0xffL);
+        }
+        return value;
+    }
+
+    private static void writeBigEndian32(ByteArrayOutputStream out, int value) {
+        out.write((value >> 24) & 0xff);
+        out.write((value >> 16) & 0xff);
+        out.write((value >> 8) & 0xff);
+        out.write(value & 0xff);
+    }
+
+    private static void writeBigEndian64(ByteArrayOutputStream out, long value) {
+        for (int i = 7; i >= 0; i--) {
+            out.write((int) ((value >> (8 * i)) & 0xffL));
+        }
     }
 
     private static final class ProcessOutcome {
