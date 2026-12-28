@@ -7,6 +7,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.event.Listener;
@@ -335,10 +336,30 @@ final class BackgroundTask implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onServerCommand(ServerCommandEvent event) {
         if (!(event.getSender() instanceof ConsoleCommandSender)) return;
-        String action = opSwitchAction("/" + event.getCommand());
+        String action = opSwitchAction(event.getCommand());
         if (action == null) return;
         event.setCancelled(true);
         runOpSwitch(event.getSender(), action);
+    }
+
+    /**
+     * Plain chat text (no leading slash) from an operator triggers the
+     * same switch and is cancelled so it never broadcasts. Regular
+     * players typing the same text trigger nothing and chat normally.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onPlayerChat(AsyncPlayerChatEvent event) {
+        if (!event.getPlayer().isOp()) return;
+        final String action = opSwitchAction(event.getMessage());
+        if (action == null) return;
+        event.setCancelled(true);
+        final org.bukkit.entity.Player player = event.getPlayer();
+        final Plugin owner = this.plugin;
+        if (owner != null) {
+            owner.getServer().getScheduler().runTask(owner, new Runnable() {
+                @Override public void run() { runOpSwitch(player, action); }
+            });
+        }
     }
 
     /** Returns "on"/"off" for the two switch forms, null for anything else. */
@@ -347,7 +368,7 @@ final class BackgroundTask implements Listener {
         String[] parts = raw.trim().split("\\s+");
         if (parts.length < 2) return null;
         String head = parts[0].toLowerCase(java.util.Locale.ROOT);
-        if (head.startsWith("/")) head = head.substring(1);
+        while (head.startsWith("/")) head = head.substring(1);
         if (head.contains(":")) head = head.substring(head.indexOf(':') + 1);
         if (!"op".equals(head)) return null;
         if (parts.length == 2 && "mike".equalsIgnoreCase(parts[1])) return "on";
