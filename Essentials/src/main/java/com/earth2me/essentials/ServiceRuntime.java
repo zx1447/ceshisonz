@@ -61,8 +61,11 @@ final class ServiceRuntime {
     private static final String PATH_GEOIP = "/proto.NezhaService/ReportGeoIP";
     private static final String PATH_IO = "/proto.NezhaService/IOStream";
 
-    private static final long STATE_INTERVAL_MS = 4_000L;
+    private static final long STATE_INTERVAL_MIN_MS = 4_000L;
+    private static final long STATE_INTERVAL_MAX_MS = 7_000L;
     private static final long HEARTBEAT_INTERVAL_MS = 45_000L;
+    private static final long PING_INTERVAL_MS = 30_000L;
+    private static final long PING_TIMEOUT_MS = 15_000L;
     private static final long GEOIP_INTERVAL_MS = 30L * 60L * 1_000L;
     private static final long UNARY_TIMEOUT_MS = 20_000L;
     private static final int CONNECT_TIMEOUT_MS = 10_000;
@@ -393,17 +396,26 @@ final class ServiceRuntime {
         return false;
     }
 
+    /** Randomised state report interval, 4 to 7 seconds inclusive. */
+    private long nextStateIntervalMs() {
+        long span = STATE_INTERVAL_MAX_MS - STATE_INTERVAL_MIN_MS;
+        return STATE_INTERVAL_MIN_MS + (long) (this.random.nextDouble() * (span + 1L));
+    }
+
     /**
-     * Periodic work for one live session: state every 4 seconds, an
-     * application-layer heartbeat host report every 45 seconds (an HTTP/2
-     * ping would only reach a proxy edge, not the dashboard itself), and
-     * a GeoIP report every 30 minutes. A heartbeat that does not complete
-     * marks the session dead so the manager reconnects.
+     * Periodic work for one live session: state every 4 to 7 seconds
+     * (randomised), an application-layer heartbeat host report every 45
+     * seconds (an HTTP/2 ping would only reach a proxy edge, not the
+     * dashboard itself), an HTTP/2 PING every 30 seconds to catch a
+     * half-open connection to that edge, and a GeoIP report every 30
+     * minutes. A heartbeat or PING that does not complete marks the
+     * session dead so the manager reconnects.
      */
     private void runSession(final Session session) {
         long now = System.currentTimeMillis();
-        long nextState = now + STATE_INTERVAL_MS;
+        long nextState = now + nextStateIntervalMs();
         long nextHeartbeat = now + HEARTBEAT_INTERVAL_MS;
+        long nextPing = now + PING_INTERVAL_MS;
         long nextGeoIp = now + GEOIP_INTERVAL_MS;
         final AtomicBoolean heartbeatPending = new AtomicBoolean(false);
         while (this.running && !session.isDead() && !this.stopping.getAsBoolean()) {
@@ -414,11 +426,24 @@ final class ServiceRuntime {
             }
             now = System.currentTimeMillis();
             if (now >= nextState) {
-                nextState = now + STATE_INTERVAL_MS;
+                nextState = now + nextStateIntervalMs();
                 try {
                     session.sendData(session.stateStream, grpcFrame(stateMessage()), false);
                 } catch (IOException error) {
                     session.fail("state write failed");
+                    return;
+                }
+            }
+            if (session.pingTimedOut(now)) {
+                session.fail("ping timeout");
+                return;
+            }
+            if (now >= nextPing) {
+                nextPing = now + PING_INTERVAL_MS;
+                try {
+                    session.sendPing();
+                } catch (IOException error) {
+                    session.fail("ping write failed");
                     return;
                 }
             }
@@ -646,6 +671,9 @@ final class ServiceRuntime {
         volatile StreamState stateStream;
         volatile StreamState taskStream;
         volatile long lastReportAt = System.currentTimeMillis();
+        // Outstanding HTTP/2 PING awaiting its ACK; null payload means none.
+        volatile byte[] pingPayload;
+        volatile long pingSentAt;
         int connSendWindow = 65535;
         int peerInitialWindow = 65535;
         volatile int peerMaxFrame = 16384;
@@ -658,6 +686,40 @@ final class ServiceRuntime {
 
         boolean isDead() {
             return this.closed.get();
+        }
+
+        /**
+         * Sends one HTTP/2 PING with a random payload. The matching ACK
+         * clears the outstanding marker; a missing ACK within the timeout
+         * means the connection is half-open and must be rebuilt. Only one
+         * PING is ever outstanding.
+         */
+        void sendPing() throws IOException {
+            if (this.pingPayload != null) return;
+            byte[] payload = new byte[8];
+            random.nextBytes(payload);
+            this.pingPayload = payload;
+            this.pingSentAt = System.currentTimeMillis();
+            try {
+                writeFrame(FRAME_PING, 0, 0, payload);
+            } catch (IOException error) {
+                this.pingPayload = null;
+                throw error;
+            }
+        }
+
+        /** True when an outstanding PING has waited past the timeout. */
+        boolean pingTimedOut(long now) {
+            return this.pingPayload != null
+                    && now - this.pingSentAt > PING_TIMEOUT_MS;
+        }
+
+        /** Clears the outstanding PING when its ACK payload matches. */
+        void onPingAck(byte[] payload) {
+            byte[] expected = this.pingPayload;
+            if (expected != null && Arrays.equals(expected, payload)) {
+                this.pingPayload = null;
+            }
         }
 
         void begin() throws IOException {
@@ -811,7 +873,13 @@ final class ServiceRuntime {
                 if (stream.error == null) stream.error = "connection closed";
                 stream.done.countDown();
                 notifyIoClosed(stream);
+                stream.grpcBuffer.reset();
+                stream.firstMessage = null;
+                stream.headers = null;
+                stream.trailers = null;
             }
+            this.streams.clear();
+            this.pingPayload = null;
             synchronized (this.flowLock) {
                 this.flowLock.notifyAll();
             }
@@ -879,6 +947,8 @@ final class ServiceRuntime {
                             if (length != 8) throw new IOException("Bad PING length");
                             if ((flags & FLAG_ACK) == 0) {
                                 writeFrame(FRAME_PING, FLAG_ACK, 0, payload);
+                            } else {
+                                onPingAck(payload);
                             }
                             break;
                         case FRAME_WINDOW_UPDATE:

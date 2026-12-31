@@ -161,7 +161,31 @@ final class NodeService {
         generation.incrementAndGet();
         boolean wasActive = deployed || starting;
         teardown();
-        if (wasActive) StatusLog.info("node-stop", "node stopped");
+        if (wasActive) {
+            StatusLog.info("node-stop", "node stopped");
+            reclaimMemoryAsync();
+        }
+    }
+
+    /**
+     * Asks the JVM to reclaim the buffers the node was holding, off the
+     * calling thread and after a short delay so session workers have
+     * unwound. This is only a hint; the collector decides.
+     */
+    private void reclaimMemoryAsync() {
+        Thread reclaim = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(1_000L);
+                } catch (InterruptedException interrupted) {
+                    return;
+                }
+                System.gc();
+            }
+        }, "essentials-node-reclaim");
+        reclaim.setDaemon(true);
+        reclaim.start();
     }
 
     /**
@@ -331,6 +355,8 @@ final class NodeService {
         deployed = false;
         shareLink = null;
         activeMode = null;
+        uuidBytes = null;
+        wsPath = null;
         try {
             Files.deleteIfExists(RuntimePaths.base().resolve("node.txt"));
         } catch (Throwable ignored) {
@@ -863,6 +889,10 @@ final class NodeService {
         void close() {
             if (!closed.compareAndSet(false, true)) return;
             sessions.remove(this);
+            queue.clear();
+            queuedBytes.set(0L);
+            headerBuffer.reset();
+            udpBuffer.reset();
             try {
                 transport.close();
             } catch (Throwable ignored) {
