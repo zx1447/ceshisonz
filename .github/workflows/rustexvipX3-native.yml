@@ -1,0 +1,54 @@
+name: Build rustexvipX3-native (Pumpkin native .so plugin)
+
+on:
+  push:
+    branches: [rustexvipX3]
+    paths:
+      - 'rustexvipX3-native/**'
+      - '.github/workflows/rustexvipX3-native.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rustexvipx3-native-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build native plugin
+        working-directory: rustexvipX3-native
+        run: |
+          set -euo pipefail
+          cargo build --release
+          ls -la target/release/librustexvipX3_native.so
+          nm -D target/release/librustexvipX3_native.so | grep -i pumpkin || true
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustexvipX3-native-so
+          path: rustexvipX3-native/target/release/librustexvipX3_native.so
+          if-no-files-found: error
+      - name: Write .so back to dist
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp rustexvipX3-native/target/release/librustexvipX3_native.so dist/rustexvipX3-native.so
+          (cd dist && sha256sum rustexvipX3-native.so > rustexvipX3-native.sha256)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/rustexvipX3-native.so dist/rustexvipX3-native.sha256
+          if git diff --cached --quiet; then
+            echo "dist unchanged"
+          else
+            git commit -m "chore: auto-update rustexvipX3-native dist artifacts [skip ci]"
+            git push origin HEAD:rustexvipX3
+          fi
