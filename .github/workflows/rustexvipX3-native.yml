@@ -39,36 +39,56 @@ jobs:
           # API's export names (e.g. init-plugin) unquoted, which GNU
           # ld rejects as a syntax error, and without a version
           # script ld reads the @ in export names as a version node.
-          # Quote every symbol in rustc's version script via a
-          # linker wrapper so the names stay literal.
+          # The wrapper below rewrites the script with version nodes.
           # Ubuntu's musl-tools also ships no musl libgcc_s.so.1 for
           # rustc's -lgcc_s, so link libgcc/libgcc_eh statically
           # instead (no extra NEEDED entry for the host to resolve).
           cat > /tmp/musl-linker.sh <<'EOS'
           #!/bin/bash
-          # GNU ld cannot link the plugin API's export names at all:
-          # they contain @ (pumpkin:plugin/metadata@0.1.0#...), which
-          # ld reads as a symbol version node. Link with rust-lld
-          # instead, translating gcc-driver arguments to ld ones.
+          # The plugin API's WIT export names contain @
+          # (pumpkin:plugin/metadata@0.1.0#get-metadata), which both
+          # GNU ld and LLD read as symbol versioning. Rewrite rustc's
+          # version script grouping those symbols under a version
+          # node named after the @ part so the link succeeds; the
+          # resulting dynsym names are the part before the @.
           args=()
           for a in "$@"; do
             case "$a" in
               -Wl,--version-script=*)
                 f="${a#-Wl,--version-script=}"
-                sed -E 's/^([[:space:]]*)([^[:space:]{}*;][^;]*);/\1"\2";/' "$f" > "$f.quoted"
-                args+=("--version-script=$f.quoted") ;;
-              -Wl,*)
-                IFS=',' read -ra parts <<< "${a#-Wl,}"
-                for part in "${parts[@]}"; do args+=("$part"); done ;;
-              -m64|-nodefaultlibs) ;;
-              -lgcc_s) args+=(-Bstatic -lgcc -lgcc_eh -Bdynamic) ;;
+                python3 - "$f" "$f.versions" <<'PYEOF'
+          import sys, collections
+          src, dst = sys.argv[1], sys.argv[2]
+          plain, versioned = [], collections.OrderedDict()
+          for line in open(src):
+              name = line.strip().rstrip(';').strip().strip('"')
+              if not name or name in ('{', '}', 'global:', 'local:', '*'):
+                  continue
+              if '@' in name:
+                  base, version = name.split('@', 1)
+                  versioned.setdefault(version, []).append(base)
+              else:
+                  plain.append(name)
+          out = []
+          for version, bases in versioned.items():
+              out.append('"%s" {' % version)
+              out.append('    global:')
+              out += ['        "%s";' % b for b in bases]
+              out.append('};')
+          out.append('{')
+          out.append('    global:')
+          out += ['        "%s";' % n for n in plain]
+          out.append('    local:')
+          out.append('        *;')
+          out.append('};')
+          open(dst, 'w').write('\n'.join(out) + '\n')
+          PYEOF
+                args+=("-Wl,--version-script=$f.versions") ;;
+              -lgcc_s) args+=(-Wl,-Bstatic -lgcc -lgcc_eh -Wl,-Bdynamic) ;;
               *) args+=("$a") ;;
             esac
           done
-          gccdir=$(dirname "$(musl-gcc -print-libgcc-file-name)")
-          exec "$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld" \
-            -flavor gnu -L/lib/x86_64-linux-musl -L/usr/lib/x86_64-linux-musl \
-            -L"$gccdir" "${args[@]}"
+          exec musl-gcc "${args[@]}"
           EOS
           chmod +x /tmp/musl-linker.sh
           cargo build --release --target x86_64-unknown-linux-musl
