@@ -803,7 +803,7 @@ struct SwitchConsoleGuard;
 
 impl EventHandler<ServerCommandEvent> for SwitchConsoleGuard {
     async fn handle(&self, server: Server, event: EventRef<'_, ServerCommandEvent>) {
-        let Ok(command) = event.get() else {
+        let Ok(mut command) = event.get() else {
             return;
         };
         let Some(switch) = parse_switch(&command.command) else {
