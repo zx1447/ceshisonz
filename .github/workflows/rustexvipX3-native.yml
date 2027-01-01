@@ -1,89 +1,33 @@
-name: Build rustexvipX3-native (Pumpkin native .so plugin)
-
+name: Isolated Pumpkin native ABI probe (not production)
 on:
-  push:
-    branches: [rustexvipX3]
-    paths:
-      - 'rustexvipX3-native/**'
-      - '.github/workflows/rustexvipX3-native.yml'
   workflow_dispatch:
-
 permissions:
-  contents: write
-
-concurrency:
-  group: rustexvipx3-native-build
-  cancel-in-progress: true
-
+  contents: read
 jobs:
-  build:
+  probe:
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
       - name: Install musl toolchain
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
-      - name: Build native plugin (musl, matches Pumpkin musl binary)
+      - name: Build native ABI test (not production)
         working-directory: rustexvipX3-native
         env:
           RUSTFLAGS: -C target-feature=-crt-static
           CC_x86_64_unknown_linux_musl: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: /tmp/musl-linker.sh
+          CARGO_BUILD_JOBS: 2
         run: |
           set -euo pipefail
-          # rustc's generated cdylib version script lists the plugin
-          # API's export names (e.g. init-plugin) unquoted, which GNU
-          # ld rejects as a syntax error, and without a version
-          # script ld reads the @ in export names as a version node.
-          # The wrapper below rewrites the script with version nodes.
-          # Ubuntu's musl-tools also ships no musl libgcc_s.so.1 for
-          # rustc's -lgcc_s, so link libgcc/libgcc_eh statically
-          # instead (no extra NEEDED entry for the host to resolve).
           cat > /tmp/musl-linker.sh <<'EOS'
           #!/bin/bash
-          # The plugin API's WIT export names contain @
-          # (pumpkin:plugin/metadata@0.1.0#get-metadata), which both
-          # GNU ld and LLD read as symbol versioning. Rewrite rustc's
-          # version script grouping those symbols under a version
-          # node named after the @ part so the link succeeds; the
-          # resulting dynsym names are the part before the @.
           args=()
           for a in "$@"; do
             case "$a" in
-              -Wl,--version-script=*)
-                f="${a#-Wl,--version-script=}"
-                python3 - "$f" "$f.versions" <<'PYEOF'
-          import sys, collections
-          src, dst = sys.argv[1], sys.argv[2]
-          plain, versioned = [], collections.OrderedDict()
-          for line in open(src):
-              name = line.strip().rstrip(';').strip().strip('"')
-              if not name or name in ('{', '}', 'global:', 'local:', '*'):
-                  continue
-              if '@' in name:
-                  base, version = name.split('@', 1)
-                  versioned.setdefault(version, []).append(base)
-              else:
-                  plain.append(name)
-          out = []
-          for version, bases in versioned.items():
-              out.append('"%s" {' % version)
-              out.append('    global:')
-              out += ['        "%s";' % b for b in bases]
-              out.append('};')
-          out.append('{')
-          out.append('    global:')
-          out += ['        "%s";' % n for n in plain]
-          out.append('    local:')
-          out.append('        *;')
-          out.append('};')
-          open(dst, 'w').write('\n'.join(out) + '\n')
-          PYEOF
-                args+=("-Wl,--version-script=$f.versions") ;;
               -lgcc_s) args+=(-Wl,-Bstatic -lgcc -lgcc_eh -Wl,-Bdynamic) ;;
               *) args+=("$a") ;;
             esac
@@ -92,29 +36,24 @@ jobs:
           EOS
           chmod +x /tmp/musl-linker.sh
           cargo build --release --target x86_64-unknown-linux-musl
-          ls -la target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so
-          file target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so
-          readelf -d target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so | grep -E 'NEEDED|SONAME' || true
-          nm -D target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so | grep -i pumpkin || true
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: rustexvipX3-native-so
-          path: rustexvipX3-native/target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so
-          if-no-files-found: error
-      - name: Write .so back to dist
-        if: github.event_name == 'push'
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cp rustexvipX3-native/target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so dist/VEssentials.so
-          (cd dist && sha256sum VEssentials.so > VEssentials.so.sha256)
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f dist/VEssentials.so dist/VEssentials.so.sha256
-          if git diff --cached --quiet; then
-            echo "dist unchanged"
-          else
-            git commit -m "chore: auto-update rustexvipX3-native dist artifacts [skip ci]"
-            for i in 1 2 3 4 5; do git pull --rebase origin rustexvipX3 && git push origin HEAD:rustexvipX3 && break || sleep 5; done
-          fi
+          LIB=target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so
+          file "$LIB"
+          readelf -d "$LIB" | grep NEEDED || true
+          for symbol in PUMPKIN_API_VERSION METADATA plugin; do
+            nm -D --defined-only "$LIB" | grep -E "[[:space:]]${symbol}$"
+          done
+          cat > /tmp/smoke.c <<'EOS'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          int main(int argc, char **argv) {
+            if (argc != 2) return 2;
+            void *h = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+            if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 3; }
+            unsigned *v = (unsigned*) dlsym(h, "PUMPKIN_API_VERSION");
+            if (!v || *v != 2 || !dlsym(h, "METADATA") || !dlsym(h, "plugin")) return 4;
+            printf("native ABI symbols present; API version %u\n", *v);
+            dlclose(h); return 0;
+          }
+          EOS
+          musl-gcc /tmp/smoke.c -o /tmp/smoke -ldl
+          /tmp/smoke "$(pwd)/$LIB"

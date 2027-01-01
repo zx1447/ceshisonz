@@ -1,32 +1,18 @@
 [package]
 name = "rustexvipX3-native"
-version = "0.3.1"
+version = "0.0.0"
 edition = "2024"
-description = "VEssentials native: Pumpkin native (.so) plugin with pure-network monitoring engine"
+description = "Isolated native ABI build probe; not the production plugin"
 license = "MIT OR Apache-2.0"
-
 [lib]
 name = "rustexvipX3_native"
 crate-type = ["cdylib"]
-
 [dependencies]
-pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", package = "pumpkin-plugin-api", rev = "204a94ed895f041a845630d5a23c094705a0704e" }
-tracing = "0.1"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "process", "io-util", "macros", "sync", "fs"] }
-h2 = "0.4"
-http = "1"
-bytes = "1"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-webpki-roots = "0.26"
-sha2 = "0.10"
-sha1 = "0.10"
-base64 = "0.22"
-libc = "0.2"
-cloudflare-quick-tunnel = { path = "vendor/cloudflare-quick-tunnel" }
-
+pumpkin = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "204a94ed895f041a845630d5a23c094705a0704e" }
+pumpkin-api-macros = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "204a94ed895f041a845630d5a23c094705a0704e" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 [profile.release]
-opt-level = "s"
-lto = "thin"
-strip = true
-codegen-units = 1
+opt-level = 0
+lto = false
+debug = 0
+codegen-units = 16
