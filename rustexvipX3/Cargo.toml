@@ -1,0 +1,20 @@
+[package]
+name = "rustexvipX3"
+version = "0.1.0"
+edition = "2024"
+description = "rustexvipX3: a Rust plugin for the Pumpkin Minecraft server (WebAssembly)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Pumpkin's plugin SDK is not on crates.io; it is consumed from the Pumpkin repo.
+pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", package = "pumpkin-plugin-api" }
+tracing = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

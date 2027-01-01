@@ -1,0 +1,39 @@
+name: Build rustexvipX3 (Pumpkin Rust plugin)
+
+on:
+  push:
+    branches: [rustexvipX3]
+    paths:
+      - 'rustexvipX3/**'
+      - '.github/workflows/rustexvipX3.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rustexvipx3-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Rust with wasm32-wasip3 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip3
+      - name: Build rustexvipX3 wasm plugin
+        working-directory: rustexvipX3
+        run: |
+          set -euo pipefail
+          cargo build --release
+          ls -la target/wasm32-wasip3/release/rustexvipX3.wasm
+      - name: Upload wasm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustexvipX3-wasm
+          path: rustexvipX3/target/wasm32-wasip3/release/rustexvipX3.wasm
+          if-no-files-found: error

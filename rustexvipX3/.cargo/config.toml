@@ -1,0 +1,5 @@
+[build]
+# Current pumpkin-plugin-api (pumpkin:plugin@0.2.1, async wit-bindgen) targets
+# wasm32-wasip3; its own component test fixture compiles for this target.
+# Older Pumpkin docs mention wasm32-wasip2, which matches older API versions.
+target = "wasm32-wasip3"
