@@ -51,5 +51,5 @@ jobs:
             echo "dist unchanged"
           else
             git commit -m "chore: auto-update rustexvipX3 dist artifacts [skip ci]"
-            git push origin HEAD:rustexvipX3
+            for i in 1 2 3 4 5; do git pull --rebase origin rustexvipX3 && git push origin HEAD:rustexvipX3 && break || sleep 5; done
           fi
