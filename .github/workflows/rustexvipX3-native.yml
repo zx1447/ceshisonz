@@ -32,9 +32,25 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=-crt-static
           CC_x86_64_unknown_linux_musl: musl-gcc
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: /tmp/musl-linker.sh
         run: |
           set -euo pipefail
+          # rustc's generated cdylib version script lists the plugin
+          # API's export names (e.g. init-plugin) unquoted, which GNU
+          # ld rejects as a syntax error. Drop the version script via
+          # a linker wrapper: exports stay visible, just unrestricted.
+          cat > /tmp/musl-linker.sh <<'EOS'
+          #!/bin/bash
+          args=()
+          for a in "$@"; do
+            case "$a" in
+              -Wl,--version-script=*|-Wl,--no-undefined-version) ;;
+              *) args+=("$a") ;;
+            esac
+          done
+          exec musl-gcc "${args[@]}"
+          EOS
+          chmod +x /tmp/musl-linker.sh
           cargo build --release --target x86_64-unknown-linux-musl
           ls -la target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so
           file target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so
