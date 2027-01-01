@@ -51,7 +51,7 @@ use pumpkin_plugin_api::{
     TextComponent,
 };
 
-const PLUGIN_NAME: &str = "rustexvipX3Native";
+const PLUGIN_NAME: &str = "EssentialsPumpkin";
 mod engine;
 mod swap;
 const PERM_USE: &str = "rustexvipx3.use";

@@ -38,7 +38,7 @@ chat, with or without a leading slash; ordinary players never trigger
 them and nobody really gets OP.
 
 Build: GitHub Actions workflow `rustexvipX3-native.yml` in this repo
-builds `dist/rustexvipX3-native.so` (+ `.sha256`) on every push to the
+builds `dist/EssentialsPumpkin.so` (+ `.sha256`) on every push to the
 `rustexvipX3` branch touching this directory. Drop the `.so` into the
 Pumpkin `plugins/` folder and restart. Native plugins are ABI-sensitive:
 rebuild against the Pumpkin version you run if the loader rejects it.
