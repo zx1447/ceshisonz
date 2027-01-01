@@ -598,7 +598,7 @@ impl Plugin for RustExvipX3 {
             "Ask to teleport to another player",
         )
         .then(
-            CommandNode::argument("player", ArgumentType::Players).execute(TpaCommand),
+            CommandNode::argument("player", &ArgumentType::Players).execute(TpaCommand),
         );
         context.register_command(tpa, PERM_USE.to_string()).await;
 
