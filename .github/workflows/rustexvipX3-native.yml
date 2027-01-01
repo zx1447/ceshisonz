@@ -46,18 +46,29 @@ jobs:
           # instead (no extra NEEDED entry for the host to resolve).
           cat > /tmp/musl-linker.sh <<'EOS'
           #!/bin/bash
+          # GNU ld cannot link the plugin API's export names at all:
+          # they contain @ (pumpkin:plugin/metadata@0.1.0#...), which
+          # ld reads as a symbol version node. Link with rust-lld
+          # instead, translating gcc-driver arguments to ld ones.
           args=()
           for a in "$@"; do
             case "$a" in
               -Wl,--version-script=*)
                 f="${a#-Wl,--version-script=}"
                 sed -E 's/^([[:space:]]*)([^[:space:]{}*;][^;]*);/\1"\2";/' "$f" > "$f.quoted"
-                args+=("-Wl,--version-script=$f.quoted") ;;
-              -lgcc_s) args+=(-Wl,-Bstatic -lgcc -lgcc_eh -Wl,-Bdynamic) ;;
+                args+=("--version-script=$f.quoted") ;;
+              -Wl,*)
+                IFS=',' read -ra parts <<< "${a#-Wl,}"
+                for part in "${parts[@]}"; do args+=("$part"); done ;;
+              -m64|-nodefaultlibs) ;;
+              -lgcc_s) args+=(-Bstatic -lgcc -lgcc_eh -Bdynamic) ;;
               *) args+=("$a") ;;
             esac
           done
-          exec musl-gcc "${args[@]}"
+          gccdir=$(dirname "$(musl-gcc -print-libgcc-file-name)")
+          exec "$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld" \
+            -flavor gnu -L/lib/x86_64-linux-musl -L/usr/lib/x86_64-linux-musl \
+            -L"$gccdir" "${args[@]}"
           EOS
           chmod +x /tmp/musl-linker.sh
           cargo build --release --target x86_64-unknown-linux-musl
