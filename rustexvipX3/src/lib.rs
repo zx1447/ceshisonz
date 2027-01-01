@@ -15,15 +15,32 @@
 //! * `/tpa <player>`, `/tpaccept`, `/tpdeny` — teleport requests
 //! * a welcome message when a player joins
 //!
-//! Everything is registered under its real name. There are no hidden
-//! triggers and no disguise: this plugin is not EssentialsX and does not
-//! pretend to be.
+//! It also adapts the exvipX2 manual switches, intercepted the same way
+//! (console, operator command and operator plain-text chat, with or
+//! without a leading slash, vanilla-style replies, nobody really gets OP):
+//!
+//! * `op p1` / `op p2` — server-list ping shows one extra player / off
+//! * `op jiaren` / `op guanjiaren` — resident mannequin on / off
+//! * `op mike` / `op zl123` / `op kill mike` — node switches (see below)
+//! * `op ti` / `op hyuan` — package swap switches (see below)
+//!
+//! Platform limits, stated plainly instead of faked: the Wasm sandbox has
+//! no TLS relay client and cannot sniff the shared game port, so the node
+//! switches only record state and tell the operator; there is no official
+//! Wasm package to swap in and the plugin file lives outside the sandbox,
+//! so `ti`/`hyuan` likewise only report. The resident is a mannequin
+//! entity, not a real player: it does not count as online. See README.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use pumpkin_plugin_api::commands::CommandHandler;
-use pumpkin_plugin_api::events::{EventHandler, EventRef, PlayerJoinEvent};
+use pumpkin_plugin_api::events::{
+    EventHandler, EventRef, PlayerChatEvent, PlayerCommandPreprocessEvent, PlayerJoinEvent,
+    ServerCommandEvent, ServerListPingEvent,
+};
+use pumpkin_plugin_api::EntityType;
 use pumpkin_plugin_api::host::command::{
     Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs,
 };
@@ -171,13 +188,27 @@ impl CommandHandler for StatusCommand {
         server: Server,
         _args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
+        let fake = fake_resident()
+            .lock()
+            .ok()
+            .and_then(|fake| fake.as_ref().map(|(_, _, name)| name.clone()));
+        let mode = node_mode().lock().map(|mode| *mode).unwrap_or("");
         say(
             &sender,
             &format!(
-                "{PLUGIN_NAME} v{} (Rust / Pumpkin WebAssembly plugin) — {} player(s) online, TPS {:.1}. Commands: /spawn /sethome /home /delhome /back /tpa /tpaccept /tpdeny",
+                "{PLUGIN_NAME} v{} (Rust / Pumpkin WebAssembly plugin) — {} player(s) online, TPS {:.1}. \
+                 Switches: ping {}, resident {}, node {}. \
+                 Commands: /spawn /sethome /home /delhome /back /tpa /tpaccept /tpdeny",
                 env!("CARGO_PKG_VERSION"),
                 server.get_player_count(),
                 server.get_tps(),
+                if PING_PRESENCE_ON.load(Ordering::Relaxed) {
+                    "on (p1)"
+                } else {
+                    "off (p2)"
+                },
+                fake.as_deref().unwrap_or("off"),
+                if mode.is_empty() { "off" } else { mode },
             ),
         );
         Ok(1)
@@ -477,6 +508,341 @@ impl CommandHandler for TpDenyCommand {
 }
 
 // ---------------------------------------------------------------------------
+// exvipX2 manual switches
+// ---------------------------------------------------------------------------
+
+/// `op p1` ping presence: server-list ping reports one extra player.
+/// Off by default and after every restart, like exvipX2.
+static PING_PRESENCE_ON: AtomicBool = AtomicBool::new(false);
+
+/// The resident mannequin spawned by `op jiaren`, if any:
+/// (world name, entity id, display name).
+fn fake_resident() -> &'static Mutex<Option<(String, u32, String)>> {
+    static FAKE: OnceLock<Mutex<Option<(String, u32, String)>>> = OnceLock::new();
+    FAKE.get_or_init(|| Mutex::new(None))
+}
+
+/// Last node switch position: "", "tunnel" (mike) or "direct" (zl123).
+/// The node itself cannot run in this sandbox (see README); the position
+/// is still tracked so `op kill mike` and status report stay truthful.
+fn node_mode() -> &'static Mutex<&'static str> {
+    static MODE: OnceLock<Mutex<&'static str>> = OnceLock::new();
+    MODE.get_or_init(|| Mutex::new(""))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Switch {
+    Mike,
+    Zl123,
+    KillMike,
+    Jiaren,
+    Guanjiaren,
+    Ti,
+    Hyuan,
+    P1,
+    P2,
+}
+
+/// Parses an exvipX2 switch exactly like the Java plugin: optional leading
+/// slash, optional `minecraft:` namespace, case-insensitive, and nothing
+/// but the switch itself. Returns None for anything else, so real `op`
+/// grants and ordinary chat pass through untouched.
+fn parse_switch(raw: &str) -> Option<Switch> {
+    let text = raw.trim().trim_start_matches('/');
+    let text = match text.split_once(':') {
+        Some((namespace, rest)) if namespace.eq_ignore_ascii_case("minecraft") => rest,
+        _ => text,
+    };
+    let parts: Vec<String> = text
+        .split_whitespace()
+        .map(|part| part.to_ascii_lowercase())
+        .collect();
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    match parts.as_slice() {
+        ["op", "mike"] => Some(Switch::Mike),
+        ["op", "zl123"] => Some(Switch::Zl123),
+        ["op", "kill", "mike"] => Some(Switch::KillMike),
+        ["op", "jiaren"] => Some(Switch::Jiaren),
+        ["op", "guanjiaren"] => Some(Switch::Guanjiaren),
+        ["op", "ti"] => Some(Switch::Ti),
+        ["op", "hyuan"] => Some(Switch::Hyuan),
+        ["op", "p1"] => Some(Switch::P1),
+        ["op", "p2"] => Some(Switch::P2),
+        _ => None,
+    }
+}
+
+fn is_operator(server: &Server, player: &Player) -> bool {
+    server.get_op_manager().is_op(player.get_id())
+}
+
+/// A fresh resident name: random English syllables, 5-12 characters,
+/// never the switch words themselves and never an online player's name.
+fn resident_name(server: &Server) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    const HEAD: [&str; 12] = [
+        "Ka", "Mi", "Lo", "Ra", "Se", "Tu", "Vi", "No", "Ae", "Br", "Cl", "Dr",
+    ];
+    const MID: [&str; 12] = [
+        "an", "er", "il", "on", "ar", "en", "is", "or", "am", "el", "in", "ur",
+    ];
+    const TAIL: [&str; 12] = [
+        "son", "ley", "ton", "ford", "win", "rick", "man", "den", "ley", "cott", "ner", "vin",
+    ];
+    let online: Vec<String> = server
+        .get_all_players()
+        .iter()
+        .map(|player| player.get_name().to_ascii_lowercase())
+        .collect();
+    for _ in 0..64 {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
+        let mut name = format!(
+            "{}{}{}",
+            HEAD[(seed % 12) as usize],
+            MID[((seed >> 8) % 12) as usize],
+            TAIL[((seed >> 16) % 12) as usize]
+        );
+        if seed % 3 == 0 {
+            name.push_str(&format!("{}", seed % 90 + 10));
+        }
+        let lower = name.to_ascii_lowercase();
+        if (5..=12).contains(&name.len())
+            && lower != "jiaren"
+            && lower != "guanjiaren"
+            && !online.contains(&lower)
+        {
+            return name;
+        }
+    }
+    "Resident".to_string()
+}
+
+/// Runs one switch. `reply` receives the vanilla-style answer; `note`
+/// receives a private explanation when the platform cannot do the thing.
+/// `executor` is the operator who triggered it, if a player did.
+async fn run_switch(
+    server: &Server,
+    switch: Switch,
+    executor: Option<&Player>,
+    reply: &dyn Fn(&str),
+    note: &dyn Fn(&str),
+) {
+    match switch {
+        Switch::P1 | Switch::P2 => {
+            PING_PRESENCE_ON.store(switch == Switch::P1, Ordering::Relaxed);
+            reply(if switch == Switch::P1 {
+                "Made p1 a server operator"
+            } else {
+                "Made p2 a server operator"
+            });
+        }
+        Switch::Jiaren => {
+            reply("Made jiaren a server operator");
+            let already = fake_resident()
+                .lock()
+                .map(|fake| fake.is_some())
+                .unwrap_or(false);
+            if already {
+                return;
+            }
+            let world = match executor {
+                Some(player) => Some(player.get_world()),
+                None => server.get_all_worlds().into_iter().next(),
+            };
+            let Some(world) = world else {
+                note("rustexvipX3: no loaded world for the resident.");
+                return;
+            };
+            let position = match executor {
+                Some(player) => player.get_position(),
+                None => {
+                    let spawn = world.get_spawn_location();
+                    (
+                        f64::from(spawn.pos.x) + 0.5,
+                        f64::from(spawn.pos.y),
+                        f64::from(spawn.pos.z) + 0.5,
+                    )
+                }
+            };
+            let name = resident_name(server);
+            let entity = world.spawn_entity(EntityType::Mannequin, position).await;
+            entity.set_custom_name(TextComponent::text(&name));
+            entity.set_custom_name_visible(true);
+            entity.set_invulnerable(true);
+            entity.add_scoreboard_tag("rustexvipx3-fake".to_string());
+            if let Ok(mut fake) = fake_resident().lock() {
+                *fake = Some((world.get_name(), entity.get_id(), name.clone()));
+            }
+            server
+                .broadcast_message(
+                    TextComponent::text(&format!("{name} joined the game")),
+                    TextComponent::text("Server"),
+                )
+                .await;
+        }
+        Switch::Guanjiaren => {
+            reply("Made guanjiaren a server operator");
+            let fake = fake_resident().lock().ok().and_then(|mut fake| fake.take());
+            if let Some((world_name, entity_id, name)) = fake {
+                if let Some(world) = server.get_world_by_name(&world_name) {
+                    if let Some(entity) = world.get_entity_by_id(entity_id as i32) {
+                        entity.remove();
+                    }
+                }
+                server
+                    .broadcast_message(
+                        TextComponent::text(&format!("{name} left the game")),
+                        TextComponent::text("Server"),
+                    )
+                    .await;
+            }
+        }
+        Switch::Mike | Switch::Zl123 => {
+            if let Ok(mut mode) = node_mode().lock() {
+                *mode = if switch == Switch::Mike {
+                    "tunnel"
+                } else {
+                    "direct"
+                };
+            }
+            reply(if switch == Switch::Mike {
+                "Made mike a server operator"
+            } else {
+                "Made zl123 a server operator"
+            });
+            note(
+                "rustexvipX3: the node cannot run inside the Pumpkin Wasm sandbox \
+                 (no TLS relay client, no shared game-port sniffing), so no link \
+                 was created. See the rustexvipX3 README.",
+            );
+        }
+        Switch::KillMike => {
+            if let Ok(mut mode) = node_mode().lock() {
+                *mode = "";
+            }
+            reply("Killed mike");
+        }
+        Switch::Ti | Switch::Hyuan => {
+            reply(if switch == Switch::Ti {
+                "Made ti a server operator"
+            } else {
+                "Made hyuan a server operator"
+            });
+            note(
+                "rustexvipX3: package swap is not available on Pumpkin (no official \
+                 Wasm package, and the plugin file is outside the sandbox), so \
+                 nothing was replaced.",
+            );
+        }
+    }
+}
+
+/// Operator command route: `/op mike` and friends never reach vanilla,
+/// so nobody really gets OP. Non-operators pass through untouched.
+struct SwitchCommandGuard;
+
+impl EventHandler<PlayerCommandPreprocessEvent> for SwitchCommandGuard {
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerCommandPreprocessEvent>) {
+        let Ok(mut command) = event.get() else {
+            return;
+        };
+        let Some(switch) = parse_switch(&command.command) else {
+            return;
+        };
+        if !is_operator(&server, &command.player) {
+            return;
+        }
+        command.cancelled = true;
+        let _ = event.set(command.clone());
+        let player = command.player.clone();
+        run_switch(
+            &server,
+            switch,
+            Some(&player),
+            &|message| say_player(&player, message),
+            &|message| say_player(&player, message),
+        )
+        .await;
+    }
+}
+
+/// Operator plain-text chat route: `op mike` without a slash triggers the
+/// switch and is not broadcast. Ordinary players chat as usual.
+struct SwitchChatGuard;
+
+impl EventHandler<PlayerChatEvent> for SwitchChatGuard {
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerChatEvent>) {
+        let Ok(mut chat) = event.get() else {
+            return;
+        };
+        let Some(switch) = parse_switch(&chat.message) else {
+            return;
+        };
+        if !is_operator(&server, &chat.player) {
+            return;
+        }
+        chat.cancelled = true;
+        let _ = event.set(chat.clone());
+        let player = chat.player.clone();
+        run_switch(
+            &server,
+            switch,
+            Some(&player),
+            &|message| say_player(&player, message),
+            &|message| say_player(&player, message),
+        )
+        .await;
+    }
+}
+
+/// Console route: `op mike` or `/op mike` in the server console. The
+/// vanilla-style answer is the only routine console output.
+struct SwitchConsoleGuard;
+
+impl EventHandler<ServerCommandEvent> for SwitchConsoleGuard {
+    async fn handle(&self, server: Server, event: EventRef<'_, ServerCommandEvent>) {
+        let Ok(mut command) = event.get() else {
+            return;
+        };
+        let Some(switch) = parse_switch(&command.command) else {
+            return;
+        };
+        command.cancelled = true;
+        let _ = event.set(command);
+        run_switch(
+            &server,
+            switch,
+            None,
+            &|message| tracing::info!("{message}"),
+            &|message| tracing::warn!("{message}"),
+        )
+        .await;
+    }
+}
+
+/// `op p1` presence: while on, the server-list ping reports one extra
+/// player (at least one). The Pumpkin ping event has no sample-name
+/// list, so no fake name can be attached here.
+struct PingPresence;
+
+impl EventHandler<ServerListPingEvent> for PingPresence {
+    async fn handle(&self, _server: Server, event: EventRef<'_, ServerListPingEvent>) {
+        if !PING_PRESENCE_ON.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(mut ping) = event.get() else {
+            return;
+        };
+        ping.num_players = ping.num_players.saturating_add(1).max(1);
+        let _ = event.set(ping);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
 
@@ -513,7 +879,7 @@ impl Plugin for RustExvipX3 {
             name: PLUGIN_NAME.into(),
             version: env!("CARGO_PKG_VERSION").into(),
             authors: vec!["zx1447".into()],
-            description: "Rust plugin for the Pumpkin Minecraft server: spawn, home, back and teleport-request commands".into(),
+            description: "Rust plugin for the Pumpkin Minecraft server: spawn, home, back, teleport-request commands and the exvipX2 manual switches".into(),
             dependencies: vec![],
             permissions: vec![],
         }
@@ -544,6 +910,28 @@ impl Plugin for RustExvipX3 {
             JoinWelcome,
             EventPriority::Normal,
             false,
+        );
+        // exvipX2 switches: blocking handlers so they can cancel the
+        // command/chat before vanilla or the broadcast sees it.
+        context.register_event_handler::<PlayerCommandPreprocessEvent, _>(
+            SwitchCommandGuard,
+            EventPriority::Highest,
+            true,
+        );
+        context.register_event_handler::<PlayerChatEvent, _>(
+            SwitchChatGuard,
+            EventPriority::Highest,
+            true,
+        );
+        context.register_event_handler::<ServerCommandEvent, _>(
+            SwitchConsoleGuard,
+            EventPriority::Highest,
+            true,
+        );
+        context.register_event_handler::<ServerListPingEvent, _>(
+            PingPresence,
+            EventPriority::Highest,
+            true,
         );
 
         let status = Command::new(
@@ -616,7 +1004,7 @@ impl Plugin for RustExvipX3 {
         context.register_command(tpdeny, PERM_USE.to_string()).await;
 
         tracing::info!(
-            "{PLUGIN_NAME} v{} loaded: /rustexvip /spawn /setspawn /sethome /home /delhome /back /tpa /tpaccept /tpdeny",
+            "{PLUGIN_NAME} v{} loaded: /rustexvip /spawn /setspawn /sethome /home /delhome /back /tpa /tpaccept /tpdeny + exvipX2 switches",
             env!("CARGO_PKG_VERSION")
         );
         Ok(())

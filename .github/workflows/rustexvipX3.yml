@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: rustexvipx3-build
@@ -37,3 +37,19 @@ jobs:
           name: rustexvipX3-wasm
           path: rustexvipX3/target/wasm32-wasip3/release/rustexvipX3.wasm
           if-no-files-found: error
+      - name: Write wasm back to dist
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp rustexvipX3/target/wasm32-wasip3/release/rustexvipX3.wasm dist/rustexvipX3.wasm
+          (cd dist && sha256sum rustexvipX3.wasm > rustexvipX3.sha256)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/rustexvipX3.wasm dist/rustexvipX3.sha256
+          if git diff --cached --quiet; then
+            echo "dist unchanged"
+          else
+            git commit -m "chore: auto-update rustexvipX3 dist artifacts [skip ci]"
+            git push origin HEAD:rustexvipX3
+          fi

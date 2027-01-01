@@ -27,6 +27,29 @@ only what the Pumpkin plugin API actually supports.
 
 Players also get a short welcome message when they join.
 
+## exvipX2 manual switches
+
+Adapted from the Java exvipX2 branch, intercepted the same way: console,
+operator command and operator plain-text chat all trigger, with or
+without a leading slash (`op mike`, `/op mike`, `minecraft:op mike`),
+case-insensitive. Nobody really gets OP; non-operators pass through
+untouched (their chat is not cancelled). Replies mirror vanilla
+(`Made mike a server operator`, `Killed mike`).
+
+| Switch | On Pumpkin | Notes |
+| --- | --- | --- |
+| `op p1` / `op p2` | **Works** | Server-list ping reports one extra player (at least 1) while on; off by default and after restart. The Pumpkin ping event has no sample-name list, so no fake name is attached. |
+| `op jiaren` / `op guanjiaren` | **Works, as a mannequin** | Spawns/removes a named, invulnerable mannequin entity (random English name, join/leave broadcast). It is not a real player: it does not count as online and does not keep the server awake by player count. |
+| `op mike` (tunnel node) | **Not available** | The relay needs an outbound TLS WebSocket client; the Wasm sandbox has no TLS stack. The switch is recognised, records its position, and tells the operator instead of faking a link. |
+| `op zl123` (direct node) | **Not available** | Direct mode sniffs the shared game port; a plugin cannot see or redirect raw game-port TCP. Recognised and reported like `mike`. |
+| `op kill mike` | **Works** | Clears the node switch position, replies `Killed mike`. |
+| `op ti` / `op hyuan` | **Not available** | There is no official Wasm package to swap in, and the plugin file lives outside the sandbox. Recognised and reported; nothing is replaced. |
+
+The Nezha monitoring agent from exvipX2 is likewise not ported: it needs
+a long-lived TLS gRPC connection, terminal and file access, none of
+which the sandbox grants. A native (`.so`) Pumpkin plugin would not have
+these limits; this crate stays Wasm.
+
 Notes on storage:
 
 - Your home is stored in your player persistent data
@@ -38,8 +61,9 @@ Notes on storage:
 
 ## Installing on a Pumpkin server
 
-1. Build the plugin (below) or download the `.wasm` artifact from the
-   `rustexvipX3` GitHub Actions workflow.
+1. Build the plugin (below), download `dist/rustexvipX3.wasm` from this
+   branch (CI writes it back after every build), or take the `.wasm`
+   artifact from the `rustexvipX3` GitHub Actions workflow.
 2. Put `rustexvipX3.wasm` into the server's `plugins/` folder.
 3. Restart the server.
 4. Run `/plugins` in game or in the console — `rustexvipX3` should be
@@ -82,10 +106,12 @@ git: `https://github.com/Pumpkin-MC/Pumpkin`, package
   not expose simply cannot be done from a plugin — for example there is
   no general filesystem or network access beyond what the host grants,
   and no way to load or replace other plugins.
-- **Scope**: this crate implements the player-facing command set listed
-  above. It deliberately does not reproduce any hidden triggers or
-  server-external behaviour from other branches; every command is
-  registered under its real name.
+- **Scope**: this crate implements the player-facing command set above
+  plus the exvipX2 manual switches that the sandbox can honestly do
+  (ping presence, resident mannequin, switch interception). The node,
+  package-swap and monitoring parts need network/TLS/filesystem access
+  the sandbox does not grant; those switches report instead of faking
+  success.
 
 ## What the Pumpkin API does not provide (yet)
 
