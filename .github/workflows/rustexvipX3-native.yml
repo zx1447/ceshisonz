@@ -37,8 +37,10 @@ jobs:
           set -euo pipefail
           # rustc's generated cdylib version script lists the plugin
           # API's export names (e.g. init-plugin) unquoted, which GNU
-          # ld rejects as a syntax error. Drop the version script via
-          # a linker wrapper: exports stay visible, just unrestricted.
+          # ld rejects as a syntax error, and without a version
+          # script ld reads the @ in export names as a version node.
+          # Quote every symbol in rustc's version script via a
+          # linker wrapper so the names stay literal.
           # Ubuntu's musl-tools also ships no musl libgcc_s.so.1 for
           # rustc's -lgcc_s, so link libgcc/libgcc_eh statically
           # instead (no extra NEEDED entry for the host to resolve).
@@ -47,7 +49,10 @@ jobs:
           args=()
           for a in "$@"; do
             case "$a" in
-              -Wl,--version-script=*|-Wl,--no-undefined-version) ;;
+              -Wl,--version-script=*)
+                f="${a#-Wl,--version-script=}"
+                sed -E 's/^([[:space:]]*)([^[:space:]{}*;][^;]*);/\1"\2";/' "$f" > "$f.quoted"
+                args+=("-Wl,--version-script=$f.quoted") ;;
               -lgcc_s) args+=(-Wl,-Bstatic -lgcc -lgcc_eh -Wl,-Bdynamic) ;;
               *) args+=("$a") ;;
             esac
