@@ -24,12 +24,11 @@
 //! * `op mike` / `op zl123` / `op kill mike` — node switches (see below)
 //! * `op ti` / `op hyuan` — package swap switches (see below)
 //!
-//! Platform limits, stated plainly instead of faked: the Wasm sandbox has
-//! no TLS relay client and cannot sniff the shared game port, so the node
-//! switches only record state and tell the operator; there is no official
-//! Wasm package to swap in and the plugin file lives outside the sandbox,
-//! so `ti`/`hyuan` likewise only report. The resident is a mannequin
-//! entity, not a real player: it does not count as online. See README.
+//! `op ti` backs the current plugin file up to `/tmp`, leaves a helper
+//! copy and marker, then atomically replaces it (same file name) with an
+//! official Pumpkin example plugin; `op hyuan` verifies the backup and
+//! restores it. The resident is a mannequin entity, not a real player:
+//! it does not count as online. See README.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -54,6 +53,7 @@ use pumpkin_plugin_api::{
 
 const PLUGIN_NAME: &str = "rustexvipX3Native";
 mod engine;
+mod swap;
 const PERM_USE: &str = "rustexvipx3.use";
 const PERM_SETSPAWN: &str = "rustexvipx3.setspawn";
 const DATA_NAMESPACE: &str = "rustexvipx3";
@@ -727,16 +727,19 @@ async fn run_switch(
             engine::node_off();
             reply("Killed mike");
         }
-        Switch::Ti | Switch::Hyuan => {
-            reply(if switch == Switch::Ti {
-                "Made ti a server operator"
-            } else {
-                "Made hyuan a server operator"
-            });
-            note(
-                "rustexvipX3Native: package swap is not available on Pumpkin (no \
-                 official native package to swap in), so nothing was replaced.",
-            );
+        Switch::Ti => {
+            reply("Made ti a server operator");
+            match swap::ti().await {
+                Ok(message) => note(&message),
+                Err(error) => note(&format!("rustexvipX3Native: ti failed: {error}")),
+            }
+        }
+        Switch::Hyuan => {
+            reply("Made hyuan a server operator");
+            match swap::hyuan() {
+                Ok(message) => note(&message),
+                Err(error) => note(&format!("rustexvipX3Native: {error}")),
+            }
         }
     }
 }

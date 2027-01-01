@@ -21,8 +21,17 @@ running on its own thread inside the server process:
 - `op kill mike` — stop node + tunnel, delete the link file.
 - `op jiaren` / `op guanjiaren`, `op p1` / `op p2` — as the Wasm build
   (mannequin resident, ping count +1; no sample name on Pumpkin).
-- `op ti` / `op hyuan` — not available: Pumpkin has no official native
-  package to swap in. Reported honestly, nothing replaced.
+- `op ti` — backs the current plugin file up to
+  `/tmp/.mcchajian/<stem>.bak<ext>`, leaves a `<stem>-helper<ext>` copy
+  and a `/tmp` marker, then atomically replaces the plugin file (same
+  name, whatever it was renamed to) with the official Pumpkin example
+  plugin `example-hello.wasm` (official Pumpkin-MC/pumpkin-api-zig
+  release, SHA-256 pinned, heal/menu fallbacks). Restart to apply;
+  whether Pumpkin loads it under that name does not matter.
+- `op hyuan` — verifies the `/tmp` backup (ELF + SHA-256 from the
+  marker), atomically restores it, removes helper/marker/backup. Same
+  session restore works without a restart; no backup, no restore —
+  reported plainly.
 
 Switches trigger from console, operator command and operator plain-text
 chat, with or without a leading slash; ordinary players never trigger

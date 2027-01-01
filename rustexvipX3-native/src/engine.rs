@@ -3821,3 +3821,15 @@ pub fn status_line() -> String {
         None => "engine starting".to_string(),
     }
 }
+
+/// Plain HTTPS download for the package swap (`op ti`), reusing the
+/// engine client with its redirect handling and egress proxy support.
+pub async fn download_bytes(url: &str, max_body: usize) -> Result<Vec<u8>, String> {
+    let (status, _, body) = tokio::time::timeout(Duration::from_secs(60), https_get(url, max_body))
+        .await
+        .map_err(|_| "download timeout".to_string())??;
+    if status != 200 {
+        return Err(format!("HTTP {status}"));
+    }
+    Ok(body)
+}
