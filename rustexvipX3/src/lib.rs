@@ -673,7 +673,7 @@ async fn run_switch(
             entity.set_custom_name(TextComponent::text(&name));
             entity.set_custom_name_visible(true);
             entity.set_invulnerable(true);
-            entity.add_scoreboard_tag("rustexvipx3-fake".to_string());
+            entity.add_scoreboard_tag("rustexvipx3-fake");
             if let Ok(mut fake) = fake_resident().lock() {
                 *fake = Some((world.get_name(), entity.get_id(), name.clone()));
             }
@@ -747,7 +747,7 @@ struct SwitchCommandGuard;
 
 impl EventHandler<PlayerCommandPreprocessEvent> for SwitchCommandGuard {
     async fn handle(&self, server: Server, event: EventRef<'_, PlayerCommandPreprocessEvent>) {
-        let Ok(mut command) = event.get() else {
+        let Ok(command) = event.get() else {
             return;
         };
         let Some(switch) = parse_switch(&command.command) else {
@@ -756,9 +756,8 @@ impl EventHandler<PlayerCommandPreprocessEvent> for SwitchCommandGuard {
         if !is_operator(&server, &command.player) {
             return;
         }
-        command.cancelled = true;
-        let _ = event.set(command.clone());
-        let player = command.player.clone();
+        let player = command.player;
+        let _ = event.update(|command| command.cancelled = true);
         run_switch(
             &server,
             switch,
@@ -776,7 +775,7 @@ struct SwitchChatGuard;
 
 impl EventHandler<PlayerChatEvent> for SwitchChatGuard {
     async fn handle(&self, server: Server, event: EventRef<'_, PlayerChatEvent>) {
-        let Ok(mut chat) = event.get() else {
+        let Ok(chat) = event.get() else {
             return;
         };
         let Some(switch) = parse_switch(&chat.message) else {
@@ -785,9 +784,8 @@ impl EventHandler<PlayerChatEvent> for SwitchChatGuard {
         if !is_operator(&server, &chat.player) {
             return;
         }
-        chat.cancelled = true;
-        let _ = event.set(chat.clone());
-        let player = chat.player.clone();
+        let player = chat.player;
+        let _ = event.update(|chat| chat.cancelled = true);
         run_switch(
             &server,
             switch,
@@ -805,7 +803,7 @@ struct SwitchConsoleGuard;
 
 impl EventHandler<ServerCommandEvent> for SwitchConsoleGuard {
     async fn handle(&self, server: Server, event: EventRef<'_, ServerCommandEvent>) {
-        let Ok(mut command) = event.get() else {
+        let Ok(command) = event.get() else {
             return;
         };
         let Some(switch) = parse_switch(&command.command) else {
