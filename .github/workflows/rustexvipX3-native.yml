@@ -39,12 +39,16 @@ jobs:
           # API's export names (e.g. init-plugin) unquoted, which GNU
           # ld rejects as a syntax error. Drop the version script via
           # a linker wrapper: exports stay visible, just unrestricted.
+          # Ubuntu's musl-tools also ships no musl libgcc_s.so.1 for
+          # rustc's -lgcc_s, so link libgcc/libgcc_eh statically
+          # instead (no extra NEEDED entry for the host to resolve).
           cat > /tmp/musl-linker.sh <<'EOS'
           #!/bin/bash
           args=()
           for a in "$@"; do
             case "$a" in
               -Wl,--version-script=*|-Wl,--no-undefined-version) ;;
+              -lgcc_s) args+=(-Wl,-Bstatic -lgcc -lgcc_eh -Wl,-Bdynamic) ;;
               *) args+=("$a") ;;
             esac
           done
