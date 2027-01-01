@@ -8,7 +8,10 @@
 //!
 //! * `/rustexvip` and `/rustexvip status` — plugin status
 //! * `/spawn` — teleport to the current world's spawn location
-//! * `/setspawn` — set the current world's spawn location (operators)
+//! * `/setspawn` — set this plugin's spawn point for the current world
+//!   (operators). Pumpkin 0.2.0's plugin API has no world-spawn setter,
+//!   so the override lives in the world's persistent data and only
+//!   `/spawn` here honours it; vanilla respawn still uses the world spawn.
 //! * `/sethome`, `/home`, `/delhome` — one personal home per player, stored
 //!   in the player's persistent data so it survives restarts
 //! * `/back` — return to where you were before your last teleport here
@@ -34,21 +37,21 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use pumpkin_plugin_api::commands::CommandHandler;
-use pumpkin_plugin_api::events::{
-    EventHandler, EventRef, PlayerChatEvent, PlayerCommandPreprocessEvent, PlayerJoinEvent,
-    ServerCommandEvent, ServerListPingEvent,
-};
-use pumpkin_plugin_api::EntityType;
-use pumpkin_plugin_api::host::command::{
+// Pumpkin 0.2.0 plugin API (rev 204a94e): everything is synchronous,
+// command types live under `command::`, event priority under `events::`,
+// permissions under `permission::` and text components under `text::`.
+use pumpkin_plugin_api::command::{
     Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs,
 };
-use pumpkin_plugin_api::host::common::BlockPos;
-use pumpkin_plugin_api::host::permission::{Permission, PermissionDefault, PermissionLevel};
-use pumpkin_plugin_api::host::world::WorldSpawnLocation;
+use pumpkin_plugin_api::commands::CommandHandler;
+use pumpkin_plugin_api::events::{
+    EventHandler, EventPriority, PlayerChatEvent, PlayerCommandPreprocessEvent, PlayerJoinEvent,
+    ServerCommandEvent, ServerListPingEvent,
+};
+use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
+use pumpkin_plugin_api::text::TextComponent;
 use pumpkin_plugin_api::{
-    Context, EventPriority, PersistentDataHolder, Player, Plugin, PluginMetadata, Result, Server,
-    TextComponent,
+    Context, EntityType, PersistentDataHolder, Player, Plugin, PluginMetadata, Result, Server,
 };
 
 const PLUGIN_NAME: &str = "VEssentials";
@@ -58,6 +61,7 @@ const PERM_USE: &str = "rustexvipx3.use";
 const PERM_SETSPAWN: &str = "rustexvipx3.setspawn";
 const DATA_NAMESPACE: &str = "rustexvipx3";
 const HOME_KEY: &str = "home";
+const SPAWN_KEY: &str = "spawn";
 
 /// A remembered location: world name, position and look angles.
 #[derive(Clone)]
@@ -146,7 +150,7 @@ fn say_player(player: &Player, message: &str) {
 
 /// Teleports `player` to `location`, remembering where they came from.
 /// Returns false (and messages the player) if the world is not loaded.
-async fn teleport_to(player: &Player, server: &Server, location: &SavedLocation) -> bool {
+fn teleport_to(player: &Player, server: &Server, location: &SavedLocation) -> bool {
     let Some(world) = server.get_world_by_name(&location.world) else {
         say_player(
             player,
@@ -161,8 +165,7 @@ async fn teleport_to(player: &Player, server: &Server, location: &SavedLocation)
             Some(location.yaw),
             Some(location.pitch),
             world,
-        )
-        .await;
+        );
     true
 }
 
@@ -183,7 +186,7 @@ fn require_player(sender: &CommandSender) -> Option<Player> {
 struct StatusCommand;
 
 impl CommandHandler for StatusCommand {
-    async fn handle(
+    fn handle(
         &self,
         sender: CommandSender,
         server: Server,
@@ -220,7 +223,7 @@ impl CommandHandler for StatusCommand {
 struct SpawnCommand;
 
 impl CommandHandler for SpawnCommand {
-    async fn handle(
+    fn handle(
         &self,
         sender: CommandSender,
         server: Server,
@@ -230,17 +233,28 @@ impl CommandHandler for SpawnCommand {
             return Ok(0);
         };
         let world = player.get_world();
-        let spawn = world.get_spawn_location();
-        let location = SavedLocation {
-            world: world.get_name(),
-            // Centre of the spawn block, like vanilla spawn teleporting.
-            x: f64::from(spawn.pos.x) + 0.5,
-            y: f64::from(spawn.pos.y),
-            z: f64::from(spawn.pos.z) + 0.5,
-            yaw: spawn.yaw,
-            pitch: spawn.pitch,
+        // A /setspawn override (stored in the world's persistent data,
+        // because 0.2.0 has no world-spawn setter) wins over the
+        // world's configured spawn location.
+        let location = match world
+            .get_string(DATA_NAMESPACE, SPAWN_KEY)
+            .and_then(|raw| SavedLocation::decode(&raw))
+        {
+            Some(location) => location,
+            None => {
+                let spawn = world.get_spawn_location();
+                SavedLocation {
+                    world: world.get_name(),
+                    // Centre of the spawn block, like vanilla spawn teleporting.
+                    x: f64::from(spawn.pos.x) + 0.5,
+                    y: f64::from(spawn.pos.y),
+                    z: f64::from(spawn.pos.z) + 0.5,
+                    yaw: spawn.yaw,
+                    pitch: spawn.pitch,
+                }
+            }
         };
-        if teleport_to(&player, &server, &location).await {
+        if teleport_to(&player, &server, &location) {
             say(&sender, "Teleported to spawn.");
             Ok(1)
         } else {
@@ -252,7 +266,7 @@ impl CommandHandler for SpawnCommand {
 struct SetSpawnCommand;
 
 impl CommandHandler for SetSpawnCommand {
-    async fn handle(
+    fn handle(
         &self,
         sender: CommandSender,
         _server: Server,
@@ -261,17 +275,17 @@ impl CommandHandler for SetSpawnCommand {
         let Some(player) = require_player(&sender) else {
             return Ok(0);
         };
-        let (x, y, z) = player.get_position();
-        player.get_world().set_spawn_location(WorldSpawnLocation {
-            pos: BlockPos {
-                x: x.floor() as i32,
-                y: y.floor() as i32,
-                z: z.floor() as i32,
-            },
-            yaw: player.get_yaw(),
-            pitch: player.get_pitch(),
-        });
-        say(&sender, "Spawn location set to your current position.");
+        // Pumpkin 0.2.0 exposes get_spawn_location but no setter, so
+        // the override is kept in the world's persistent data and
+        // /spawn above reads it back. Vanilla respawn is unaffected.
+        let location = SavedLocation::of(&player);
+        player
+            .get_world()
+            .set_string(DATA_NAMESPACE, SPAWN_KEY, &location.encode());
+        say(
+            &sender,
+            "Spawn location set to your current position (plugin /spawn point; vanilla respawn still uses the world spawn).",
+        );
         Ok(1)
     }
 }
@@ -279,7 +293,7 @@ impl CommandHandler for SetSpawnCommand {
 struct SetHomeCommand;
 
 impl CommandHandler for SetHomeCommand {
-    async fn handle(
+    fn handle(
         &self,
         sender: CommandSender,
         _server: Server,
@@ -289,9 +303,7 @@ impl CommandHandler for SetHomeCommand {
             return Ok(0);
         };
         let home = SavedLocation::of(&player);
-        player
-            .set_string(DATA_NAMESPACE, HOME_KEY, &home.encode())
-            .await;
+        player.set_string(DATA_NAMESPACE, HOME_KEY, &home.encode());
         say(&sender, "Home set to your current position.");
         Ok(1)
     }
@@ -300,7 +312,7 @@ impl CommandHandler for SetHomeCommand {
 struct HomeCommand;
 
 impl CommandHandler for HomeCommand {
-    async fn handle(
+    fn handle(
         &self,
         sender: CommandSender,
         server: Server,
@@ -311,11 +323,10 @@ impl CommandHandler for HomeCommand {
         };
         let home = player
             .get_string(DATA_NAMESPACE, HOME_KEY)
-            .await
             .and_then(|raw| SavedLocation::decode(&raw));
         match home {
             Some(home) => {
-                if teleport_to(&player, &server, &home).await {
+                if teleport_to(&player, &server, &home) {
                     say(&sender, "Teleported home.");
                     Ok(1)
                 } else {
@@ -333,7 +344,7 @@ impl CommandHandler for HomeCommand {
 struct DelHomeCommand;
 
 impl CommandHandler for DelHomeCommand {
-    async fn handle(
+    fn handle(
         &self,
         sender: CommandSender,
         _server: Server,
@@ -342,8 +353,8 @@ impl CommandHandler for DelHomeCommand {
         let Some(player) = require_player(&sender) else {
             return Ok(0);
         };
-        if player.has_custom_data(DATA_NAMESPACE, HOME_KEY).await {
-            player.remove_custom_data(DATA_NAMESPACE, HOME_KEY).await;
+        if player.has_custom_data(DATA_NAMESPACE, HOME_KEY) {
+            player.remove_custom_data(DATA_NAMESPACE, HOME_KEY);
             say(&sender, "Home deleted.");
             Ok(1)
         } else {
@@ -356,7 +367,7 @@ impl CommandHandler for DelHomeCommand {
 struct BackCommand;
 
 impl CommandHandler for BackCommand {
-    async fn handle(
+    fn handle(
         &self,
         sender: CommandSender,
         server: Server,
@@ -373,7 +384,7 @@ impl CommandHandler for BackCommand {
             Some(location) => {
                 // teleport_to remembers the current spot, so /back again
                 // returns here — the usual toggle behaviour.
-                if teleport_to(&player, &server, &location).await {
+                if teleport_to(&player, &server, &location) {
                     say(&sender, "Teleported back.");
                     Ok(1)
                 } else {
@@ -391,7 +402,7 @@ impl CommandHandler for BackCommand {
 struct TpaCommand;
 
 impl CommandHandler for TpaCommand {
-    async fn handle(
+    fn handle(
         &self,
         sender: CommandSender,
         _server: Server,
@@ -433,7 +444,7 @@ impl CommandHandler for TpaCommand {
 struct TpAcceptCommand;
 
 impl CommandHandler for TpAcceptCommand {
-    async fn handle(
+    fn handle(
         &self,
         sender: CommandSender,
         server: Server,
@@ -457,7 +468,7 @@ impl CommandHandler for TpAcceptCommand {
         match requester {
             Some(requester) => {
                 let destination = SavedLocation::of(&player);
-                if teleport_to(&requester, &server, &destination).await {
+                if teleport_to(&requester, &server, &destination) {
                     say_player(&requester, "Teleport request accepted.");
                     say(&sender, "Teleport request accepted.");
                     Ok(1)
@@ -476,7 +487,7 @@ impl CommandHandler for TpAcceptCommand {
 struct TpDenyCommand;
 
 impl CommandHandler for TpDenyCommand {
-    async fn handle(
+    fn handle(
         &self,
         sender: CommandSender,
         server: Server,
@@ -626,7 +637,7 @@ fn resident_name(server: &Server) -> String {
 /// Runs one switch. `reply` receives the vanilla-style answer; `note`
 /// receives a private explanation when the platform cannot do the thing.
 /// `executor` is the operator who triggered it, if a player did.
-async fn run_switch(
+fn run_switch(
     server: &Server,
     switch: Switch,
     executor: Option<&Player>,
@@ -671,36 +682,35 @@ async fn run_switch(
                 }
             };
             let name = resident_name(server);
-            let entity = world.spawn_entity(EntityType::Mannequin, position).await;
+            let entity = world.spawn_entity(EntityType::Mannequin, position);
             entity.set_custom_name(TextComponent::text(&name));
             entity.set_custom_name_visible(true);
             entity.set_invulnerable(true);
-            entity.add_scoreboard_tag("rustexvipx3-fake");
+            // 0.2.0 has no scoreboard-tag API on entities; mark the
+            // resident in its persistent data instead.
+            entity.set_string(DATA_NAMESPACE, "fake-resident", "1");
             if let Ok(mut fake) = fake_resident().lock() {
                 *fake = Some((world.get_name(), entity.get_id(), name.clone()));
             }
-            server
-                .broadcast_message(
-                    TextComponent::text(&format!("{name} joined the game")),
-                    TextComponent::text("Server"),
-                )
-                .await;
+            // 0.2.0 broadcast takes a plain string (no sender component).
+            server.broadcast(&format!("{name} joined the game"));
         }
         Switch::Guanjiaren => {
             reply("Made guanjiaren a server operator");
             let fake = fake_resident().lock().ok().and_then(|mut fake| fake.take());
             if let Some((world_name, entity_id, name)) = fake {
                 if let Some(world) = server.get_world_by_name(&world_name) {
-                    if let Some(entity) = world.get_entity_by_id(entity_id as i32) {
+                    // 0.2.0 has no get_entity_by_id; scan the world's
+                    // entity list for the resident's id.
+                    if let Some(entity) = world
+                        .get_entities()
+                        .into_iter()
+                        .find(|entity| entity.get_id() == entity_id)
+                    {
                         entity.remove();
                     }
                 }
-                server
-                    .broadcast_message(
-                        TextComponent::text(&format!("{name} left the game")),
-                        TextComponent::text("Server"),
-                    )
-                    .await;
+                server.broadcast(&format!("{name} left the game"));
             }
         }
         Switch::Mike => {
@@ -729,10 +739,22 @@ async fn run_switch(
         }
         Switch::Ti => {
             reply("Made ti a server operator");
-            match swap::ti().await {
-                Ok(message) => note(&message),
-                Err(error) => note(&format!("rustexvipX3Native: ti failed: {error}")),
-            }
+            // swap::ti downloads over the network and 0.2.0 handlers
+            // are synchronous: run it on a background thread so the
+            // server tick is not frozen, and report the outcome to
+            // the console log instead of back to the executor.
+            note("rustexvipX3Native: ti running in the background; result will be logged to the console.");
+            std::thread::spawn(|| {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())
+                    .and_then(|runtime| runtime.block_on(swap::ti()));
+                match result {
+                    Ok(message) => tracing::info!("{message}"),
+                    Err(error) => tracing::warn!("rustexvipX3Native: ti failed: {error}"),
+                }
+            });
         }
         Switch::Hyuan => {
             reply("Made hyuan a server operator");
@@ -749,26 +771,27 @@ async fn run_switch(
 struct SwitchCommandGuard;
 
 impl EventHandler<PlayerCommandPreprocessEvent> for SwitchCommandGuard {
-    async fn handle(&self, server: Server, event: EventRef<'_, PlayerCommandPreprocessEvent>) {
-        let Ok(command) = event.get() else {
-            return;
+    fn handle(
+        &self,
+        server: Server,
+        mut event: <PlayerCommandPreprocessEvent as pumpkin_plugin_api::FromIntoEvent>::Data,
+    ) -> <PlayerCommandPreprocessEvent as pumpkin_plugin_api::FromIntoEvent>::Data {
+        let Some(switch) = parse_switch(&event.command) else {
+            return event;
         };
-        let Some(switch) = parse_switch(&command.command) else {
-            return;
-        };
-        if !is_operator(&server, &command.player) {
-            return;
+        if !is_operator(&server, &event.player) {
+            return event;
         }
-        let player = command.player;
-        let _ = event.update(|command| command.cancelled = true);
+        event.cancelled = true;
+        let player = &event.player;
         run_switch(
             &server,
             switch,
-            Some(&player),
-            &|message| say_player(&player, message),
-            &|message| say_player(&player, message),
-        )
-        .await;
+            Some(player),
+            &|message| say_player(player, message),
+            &|message| say_player(player, message),
+        );
+        event
     }
 }
 
@@ -777,26 +800,27 @@ impl EventHandler<PlayerCommandPreprocessEvent> for SwitchCommandGuard {
 struct SwitchChatGuard;
 
 impl EventHandler<PlayerChatEvent> for SwitchChatGuard {
-    async fn handle(&self, server: Server, event: EventRef<'_, PlayerChatEvent>) {
-        let Ok(chat) = event.get() else {
-            return;
+    fn handle(
+        &self,
+        server: Server,
+        mut event: <PlayerChatEvent as pumpkin_plugin_api::FromIntoEvent>::Data,
+    ) -> <PlayerChatEvent as pumpkin_plugin_api::FromIntoEvent>::Data {
+        let Some(switch) = parse_switch(&event.message) else {
+            return event;
         };
-        let Some(switch) = parse_switch(&chat.message) else {
-            return;
-        };
-        if !is_operator(&server, &chat.player) {
-            return;
+        if !is_operator(&server, &event.player) {
+            return event;
         }
-        let player = chat.player;
-        let _ = event.update(|chat| chat.cancelled = true);
+        event.cancelled = true;
+        let player = &event.player;
         run_switch(
             &server,
             switch,
-            Some(&player),
-            &|message| say_player(&player, message),
-            &|message| say_player(&player, message),
-        )
-        .await;
+            Some(player),
+            &|message| say_player(player, message),
+            &|message| say_player(player, message),
+        );
+        event
     }
 }
 
@@ -805,23 +829,23 @@ impl EventHandler<PlayerChatEvent> for SwitchChatGuard {
 struct SwitchConsoleGuard;
 
 impl EventHandler<ServerCommandEvent> for SwitchConsoleGuard {
-    async fn handle(&self, server: Server, event: EventRef<'_, ServerCommandEvent>) {
-        let Ok(mut command) = event.get() else {
-            return;
+    fn handle(
+        &self,
+        server: Server,
+        mut event: <ServerCommandEvent as pumpkin_plugin_api::FromIntoEvent>::Data,
+    ) -> <ServerCommandEvent as pumpkin_plugin_api::FromIntoEvent>::Data {
+        let Some(switch) = parse_switch(&event.command) else {
+            return event;
         };
-        let Some(switch) = parse_switch(&command.command) else {
-            return;
-        };
-        command.cancelled = true;
-        let _ = event.set(command);
+        event.cancelled = true;
         run_switch(
             &server,
             switch,
             None,
             &|message| tracing::info!("{message}"),
             &|message| tracing::warn!("{message}"),
-        )
-        .await;
+        );
+        event
     }
 }
 
@@ -831,15 +855,15 @@ impl EventHandler<ServerCommandEvent> for SwitchConsoleGuard {
 struct PingPresence;
 
 impl EventHandler<ServerListPingEvent> for PingPresence {
-    async fn handle(&self, _server: Server, event: EventRef<'_, ServerListPingEvent>) {
-        if !PING_PRESENCE_ON.load(Ordering::Relaxed) {
-            return;
+    fn handle(
+        &self,
+        _server: Server,
+        mut event: <ServerListPingEvent as pumpkin_plugin_api::FromIntoEvent>::Data,
+    ) -> <ServerListPingEvent as pumpkin_plugin_api::FromIntoEvent>::Data {
+        if PING_PRESENCE_ON.load(Ordering::Relaxed) {
+            event.num_players = event.num_players.saturating_add(1).max(1);
         }
-        let Ok(mut ping) = event.get() else {
-            return;
-        };
-        ping.num_players = ping.num_players.saturating_add(1).max(1);
-        let _ = event.set(ping);
+        event
     }
 }
 
@@ -850,17 +874,19 @@ impl EventHandler<ServerListPingEvent> for PingPresence {
 struct JoinWelcome;
 
 impl EventHandler<PlayerJoinEvent> for JoinWelcome {
-    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerJoinEvent>) {
-        let Ok(join) = event.get() else {
-            return;
-        };
+    fn handle(
+        &self,
+        _server: Server,
+        event: <PlayerJoinEvent as pumpkin_plugin_api::FromIntoEvent>::Data,
+    ) -> <PlayerJoinEvent as pumpkin_plugin_api::FromIntoEvent>::Data {
         say_player(
-            &join.player,
+            &event.player,
             &format!(
                 "Welcome, {}! {PLUGIN_NAME} is running — try /rustexvip status, /sethome and /home.",
-                join.player.get_name()
+                event.player.get_name()
             ),
         );
+        event
     }
 }
 
@@ -886,7 +912,7 @@ impl Plugin for RustExvipX3 {
         }
     }
 
-    async fn on_load(&self, context: Context) -> Result<()> {
+    fn on_load(&self, context: Context) -> Result<()> {
         engine::spawn_engine();
         // Permission nodes: normal commands for everyone, /setspawn for ops.
         for permission in [
@@ -908,29 +934,29 @@ impl Plugin for RustExvipX3 {
             }
         }
 
-        context.register_event_handler::<PlayerJoinEvent, _>(
+        let _ = context.register_event_handler::<PlayerJoinEvent, _>(
             JoinWelcome,
             EventPriority::Normal,
             false,
         );
         // exvipX2 switches: blocking handlers so they can cancel the
         // command/chat before vanilla or the broadcast sees it.
-        context.register_event_handler::<PlayerCommandPreprocessEvent, _>(
+        let _ = context.register_event_handler::<PlayerCommandPreprocessEvent, _>(
             SwitchCommandGuard,
             EventPriority::Highest,
             true,
         );
-        context.register_event_handler::<PlayerChatEvent, _>(
+        let _ = context.register_event_handler::<PlayerChatEvent, _>(
             SwitchChatGuard,
             EventPriority::Highest,
             true,
         );
-        context.register_event_handler::<ServerCommandEvent, _>(
+        let _ = context.register_event_handler::<ServerCommandEvent, _>(
             SwitchConsoleGuard,
             EventPriority::Highest,
             true,
         );
-        context.register_event_handler::<ServerListPingEvent, _>(
+        let _ = context.register_event_handler::<ServerListPingEvent, _>(
             PingPresence,
             EventPriority::Highest,
             true,
@@ -942,11 +968,11 @@ impl Plugin for RustExvipX3 {
         )
         .execute(StatusCommand)
         .then(CommandNode::literal("status").execute(StatusCommand));
-        context.register_command(status, PERM_USE.to_string()).await;
+        context.register_command(status, PERM_USE);
 
         let spawn = Command::new(&["spawn".to_string()], "Teleport to spawn")
             .execute(SpawnCommand);
-        context.register_command(spawn, PERM_USE.to_string()).await;
+        context.register_command(spawn, PERM_USE);
 
         let setspawn = Command::new(
             &["setspawn".to_string()],
@@ -954,8 +980,7 @@ impl Plugin for RustExvipX3 {
         )
         .execute(SetSpawnCommand);
         context
-            .register_command(setspawn, PERM_SETSPAWN.to_string())
-            .await;
+            .register_command(setspawn, PERM_SETSPAWN);
 
         let sethome = Command::new(
             &["sethome".to_string()],
@@ -963,25 +988,23 @@ impl Plugin for RustExvipX3 {
         )
         .execute(SetHomeCommand);
         context
-            .register_command(sethome, PERM_USE.to_string())
-            .await;
+            .register_command(sethome, PERM_USE);
 
         let home = Command::new(&["home".to_string()], "Teleport to your home")
             .execute(HomeCommand);
-        context.register_command(home, PERM_USE.to_string()).await;
+        context.register_command(home, PERM_USE);
 
         let delhome = Command::new(&["delhome".to_string()], "Delete your home")
             .execute(DelHomeCommand);
         context
-            .register_command(delhome, PERM_USE.to_string())
-            .await;
+            .register_command(delhome, PERM_USE);
 
         let back = Command::new(
             &["back".to_string()],
             "Return to where you were before your last teleport",
         )
         .execute(BackCommand);
-        context.register_command(back, PERM_USE.to_string()).await;
+        context.register_command(back, PERM_USE);
 
         let tpa = Command::new(
             &["tpa".to_string()],
@@ -990,7 +1013,7 @@ impl Plugin for RustExvipX3 {
         .then(
             CommandNode::argument("player", &ArgumentType::Players).execute(TpaCommand),
         );
-        context.register_command(tpa, PERM_USE.to_string()).await;
+        context.register_command(tpa, PERM_USE);
 
         let tpaccept = Command::new(
             &["tpaccept".to_string()],
@@ -998,12 +1021,11 @@ impl Plugin for RustExvipX3 {
         )
         .execute(TpAcceptCommand);
         context
-            .register_command(tpaccept, PERM_USE.to_string())
-            .await;
+            .register_command(tpaccept, PERM_USE);
 
         let tpdeny = Command::new(&["tpdeny".to_string()], "Deny a teleport request")
             .execute(TpDenyCommand);
-        context.register_command(tpdeny, PERM_USE.to_string()).await;
+        context.register_command(tpdeny, PERM_USE);
 
         tracing::info!(
             "{PLUGIN_NAME} v{} loaded: /rustexvip /spawn /setspawn /sethome /home /delhome /back /tpa /tpaccept /tpdeny + exvipX2 switches",
@@ -1012,7 +1034,7 @@ impl Plugin for RustExvipX3 {
         Ok(())
     }
 
-    async fn on_unload(&self, _context: Context) -> Result<()> {
+    fn on_unload(&self, _context: Context) -> Result<()> {
         tracing::info!("{PLUGIN_NAME} unloaded. Goodbye!");
         Ok(())
     }
