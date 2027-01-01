@@ -2,7 +2,7 @@
 name = "rustexvipX3"
 version = "0.2.0"
 edition = "2024"
-description = "EssentialsPumpkin: a Rust plugin for the Pumpkin Minecraft server (WebAssembly)"
+description = "VEssentials: a Rust plugin for the Pumpkin Minecraft server (WebAssembly)"
 license = "MIT OR Apache-2.0"
 
 [lib]

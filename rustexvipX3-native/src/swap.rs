@@ -1,8 +1,9 @@
 //! `op ti` / `op hyuan` package swap for the native build.
 //!
-//! `ti` downloads an official Pumpkin example plugin (the small `hello`
-//! WebAssembly plugin from the official `Pumpkin-MC/pumpkin-api-zig`
-//! release, with `heal`/`menu` as fallbacks) and atomically replaces the
+//! `ti` downloads VEssentials v1.2.8 from the Pumpkin Marketplace
+//! (`market.pumpkinmc.org/plugin/IFGGQmCS-vessentials`, pinned by
+//! SHA-256), with the official `hello`/`heal`/`menu` example plugins
+//! as fallbacks and atomically replaces the
 //! current plugin file with it, keeping the current file name exactly:
 //! rename the plugin to anything and after `ti` that same name holds the
 //! official package. Whether Pumpkin can load it under that name does not
@@ -28,7 +29,12 @@ use sha2::{Digest, Sha256};
 /// Official example plugins, smallest first. Release assets of the
 /// official Pumpkin-MC/pumpkin-api-zig repository, pinned by SHA-256 so a
 /// changed or corrupted download is rejected instead of swapped in.
-const OFFICIAL: [(&str, &str, &str); 3] = [
+const OFFICIAL: [(&str, &str, &str); 4] = [
+    (
+        "VEssentials.wasm",
+        "https://market.pumpkinmc.org/api/v1/rest/plugins/IFGGQmCS/download",
+        "64cc2851954cc1da74f72ffae0728ad0fbb525c8da7272524cfe81c2d08362dd",
+    ),
     (
         "example-hello.wasm",
         "https://github.com/Pumpkin-MC/pumpkin-api-zig/releases/download/v0.3.0/example-hello.wasm",
@@ -212,7 +218,7 @@ pub async fn ti() -> Result<String, String> {
     atomic_write(&layout.marker, marker.as_bytes())?;
     atomic_write(&layout.target, &official)?;
     Ok(format!(
-        "rustexvipX3Native: ti done, {} now holds official {official_name} ({} bytes); \
+        "VEssentials: ti done, {} now holds official {official_name} ({} bytes); \
          backup in /tmp, restart to apply, op hyuan restores.",
         layout.target.display(),
         official.len()
@@ -258,7 +264,7 @@ pub fn hyuan() -> Result<String, String> {
     let _ = fs::remove_file(&layout.marker);
     let _ = fs::remove_file(&backup);
     Ok(format!(
-        "rustexvipX3Native: hyuan done, {} restored ({} bytes); restart to apply.",
+        "VEssentials: hyuan done, {} restored ({} bytes); restart to apply.",
         target.display(),
         original.len()
     ))

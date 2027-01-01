@@ -52,7 +52,7 @@ use pumpkin_plugin_api::{
     TextComponent,
 };
 
-const PLUGIN_NAME: &str = "EssentialsPumpkin";
+const PLUGIN_NAME: &str = "VEssentials";
 const PERM_USE: &str = "rustexvipx3.use";
 const PERM_SETSPAWN: &str = "rustexvipx3.setspawn";
 const DATA_NAMESPACE: &str = "rustexvipx3";

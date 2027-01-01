@@ -42,11 +42,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp rustexvipX3/target/wasm32-wasip3/release/rustexvipX3.wasm dist/EssentialsPumpkin.wasm
-          (cd dist && sha256sum EssentialsPumpkin.wasm > EssentialsPumpkin.wasm.sha256)
+          cp rustexvipX3/target/wasm32-wasip3/release/rustexvipX3.wasm dist/VEssentials.wasm
+          (cd dist && sha256sum VEssentials.wasm > VEssentials.wasm.sha256)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f dist/EssentialsPumpkin.wasm dist/EssentialsPumpkin.wasm.sha256
+          git add -f dist/VEssentials.wasm dist/VEssentials.wasm.sha256
           if git diff --cached --quiet; then
             echo "dist unchanged"
           else

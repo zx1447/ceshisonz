@@ -61,7 +61,7 @@ Notes on storage:
 
 ## Installing on a Pumpkin server
 
-1. Build the plugin (below), download `dist/EssentialsPumpkin.wasm` from this
+1. Build the plugin (below), download `dist/VEssentials.wasm` from this
    branch (CI writes it back after every build), or take the `.wasm`
    artifact from the `rustexvipX3` GitHub Actions workflow.
 2. Put `rustexvipX3.wasm` into the server's `plugins/` folder.
