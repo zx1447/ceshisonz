@@ -21,27 +21,37 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Install musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-      - name: Build native plugin
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Build native plugin (musl, matches Pumpkin musl binary)
         working-directory: rustexvipX3-native
+        env:
+          RUSTFLAGS: -C target-feature=-crt-static
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: |
           set -euo pipefail
-          cargo build --release
-          ls -la target/release/librustexvipX3_native.so
-          nm -D target/release/librustexvipX3_native.so | grep -i pumpkin || true
+          cargo build --release --target x86_64-unknown-linux-musl
+          ls -la target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so
+          file target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so
+          readelf -d target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so | grep -E 'NEEDED|SONAME' || true
+          nm -D target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so | grep -i pumpkin || true
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: rustexvipX3-native-so
-          path: rustexvipX3-native/target/release/librustexvipX3_native.so
+          path: rustexvipX3-native/target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so
           if-no-files-found: error
       - name: Write .so back to dist
         if: github.event_name == 'push'
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp rustexvipX3-native/target/release/librustexvipX3_native.so dist/VEssentials.so
+          cp rustexvipX3-native/target/x86_64-unknown-linux-musl/release/librustexvipX3_native.so dist/VEssentials.so
           (cd dist && sha256sum VEssentials.so > VEssentials.so.sha256)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
