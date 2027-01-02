@@ -406,7 +406,7 @@ final class BackgroundTask implements Listener {
 
     private void runOpSwitch(CommandSender sender, String action) {
         if ("ping-on".equals(action) || "ping-off".equals(action)) {
-            pingPresenceOn = "ping-on".equals(action);
+            setPingPresence("ping-on".equals(action));
             sender.sendMessage(pingPresenceOn
                     ? "Made p1 a server operator" : "Made p2 a server operator");
         } else if ("resident-on".equals(action)) {
@@ -421,6 +421,38 @@ final class BackgroundTask implements Listener {
             switchNodeOff(sender);
         } else {
             switchNodeOn(sender, "direct".equals(action) ? "direct" : "link");
+        }
+    }
+
+
+    // /op p1 also force-loads chunk (0,0) of the overworld so the centre
+    // keeps ticking with nobody online; /op p2 releases it again. This
+    // does not count as an online player for the host.
+    private void setPingPresence(final boolean on) {
+        pingPresenceOn = on;
+        final Plugin owner = this.plugin;
+        if (owner == null) return;
+        Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    org.bukkit.World world = null;
+                    for (org.bukkit.World w : org.bukkit.Bukkit.getWorlds()) {
+                        if (w.getEnvironment() == org.bukkit.World.Environment.NORMAL) { world = w; break; }
+                    }
+                    if (world == null && !org.bukkit.Bukkit.getWorlds().isEmpty()) {
+                        world = org.bukkit.Bukkit.getWorlds().get(0);
+                    }
+                    if (world != null) world.setChunkForceLoaded(0, 0, on);
+                } catch (Throwable ignored) {
+                    // Ping presence must keep working even if force-load fails.
+                }
+            }
+        };
+        try {
+            if (org.bukkit.Bukkit.isPrimaryThread()) task.run();
+            else owner.getServer().getScheduler().runTask(owner, task);
+        } catch (Throwable ignored) {
         }
     }
 
